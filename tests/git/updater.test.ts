@@ -130,4 +130,48 @@ describe('updater', () => {
     // 还原，不影响后续用例
     git(join(repo, 'beta'), 'remote', 'set-url', 'origin', join(root, 'beta-origin.git'));
   });
+
+  it('递归更新：两级子模块各自到达远程尖端', { timeout: 120000 }, async () => {
+    // 两级 fixture：softplan 内含 lib，各自有远程与跟踪分支。
+    // 先把 .gitmodules（lib 记录）提交进 softplan 源仓库 main：
+    // lib 作为 submodule 加进的是 repo/softplan 检出，其 .gitmodules 从未提交到
+    // softSrc；更新把检出切到 softSrc 的提交后 `submodule status` 会因缺
+    // .gitmodules 而失败，递归扫描就看不到 lib
+    // softSrc 需先对齐远程（测试 3 已把 "bump lib in softplan" 推上去了），
+    // 然后把 .gitmodules（lib 记录）提交进 softplan 源仓库 main：
+    // lib 作为 submodule 加进的是 repo/softplan 检出，其 .gitmodules 从未提交到
+    // softSrc；更新把检出切到 softSrc 的提交后 `submodule status` 会因缺
+    // .gitmodules 而失败，递归扫描就看不到 lib
+    const soft = join(repo, 'softplan');
+    const libSrc = join(root, 'lib-src');
+    git(softSrc, 'fetch', 'origin');
+    git(softSrc, 'reset', '--hard', 'origin/main');
+    commitFile(softSrc, '.gitmodules', `[submodule "lib"]\n\tpath = lib\n\turl = ${libSrc.replace(/\\/g, '/')}\n`, 'commit gitmodules');
+    git(softSrc, 'push', 'origin', 'main');
+    // 让 softplan 检出跟上新 tip（否则其 HEAD 不含 .gitmodules，扫描仍失败）
+    git(soft, 'fetch', 'origin');
+    git(soft, 'reset', '--hard', 'origin/main');
+    const libBare = join(root, 'lib-origin.git');
+    git(root, 'clone', '--bare', libSrc, libBare);
+    git(libSrc, 'remote', 'add', 'origin', libBare);
+    git(libSrc, 'fetch', 'origin');
+    git(libSrc, 'branch', '--set-upstream-to=origin/main', 'main');
+    const libInSoft = join(soft, 'lib');
+    git(libInSoft, 'remote', 'set-url', 'origin', libBare);
+    git(libInSoft, 'fetch', 'origin');
+    git(libInSoft, 'branch', '--set-upstream-to=origin/main', 'main');
+    // 两级源仓库各推进 1 个提交
+    commitFile(softSrc, 'rec-soft.txt', 's\n', 'recursive soft advance');
+    git(softSrc, 'push', 'origin', 'main');
+    commitFile(libSrc, 'rec-lib.txt', 'l\n', 'recursive lib advance');
+    git(libSrc, 'push', 'origin', 'main');
+    const r = await updateSubmodulesLatest(repo, { recursive: true });
+    expect(r.success).toBe(true);
+    expect(r.syncedPaths).toContain('softplan');
+    expect(r.syncedPaths).toContain('softplan/lib');
+    expect(git(soft, 'rev-parse', 'HEAD').trim())
+      .toBe(git(softSrc, 'rev-parse', 'main').trim());
+    expect(git(libInSoft, 'rev-parse', 'HEAD').trim())
+      .toBe(git(libSrc, 'rev-parse', 'main').trim());
+  });
 });
