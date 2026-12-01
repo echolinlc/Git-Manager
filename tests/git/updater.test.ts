@@ -98,4 +98,36 @@ describe('updater', () => {
     expect(after).toBe(before);
     git(join(repo, 'softplan'), 'remote', 'set-url', 'origin', join(root, 'softplan-origin.git'));
   });
+
+  it('两阶段更新：任一子模块 fetch 失败时不做部分更新', { timeout: 120000 }, async () => {
+    // 第二个子模块 fetch 失败时，第一个子模块的 HEAD 必须保持原状（§9.2/§11）
+    const alphaSrc = addSubmodule(root, repo, 'alpha', 3);
+    const betaSrc = addSubmodule(root, repo, 'beta', 3);
+    for (const [name, src] of [
+      ['alpha', alphaSrc],
+      ['beta', betaSrc],
+    ] as const) {
+      const bare = join(root, `${name}-origin.git`);
+      git(root, 'clone', '--bare', src, bare);
+      git(src, 'remote', 'add', 'origin', bare);
+      git(src, 'fetch', 'origin');
+      git(src, 'branch', '--set-upstream-to=origin/main', 'main');
+      git(join(repo, name), 'remote', 'set-url', 'origin', bare);
+      git(join(repo, name), 'fetch', 'origin');
+    }
+    // alpha 远程推进：若发生部分更新，alpha 会被检出到新尖端
+    commitFile(alphaSrc, 'a1.txt', '1\n', 'alpha advance');
+    git(alphaSrc, 'push', 'origin', 'main');
+    // 弄坏 beta 的远程
+    git(join(repo, 'beta'), 'remote', 'set-url', 'origin', '/nonexistent/beta.git');
+    const alphaBefore = git(join(repo, 'alpha'), 'rev-parse', 'HEAD').trim();
+    const betaBefore = git(join(repo, 'beta'), 'rev-parse', 'HEAD').trim();
+    const r = await updateSubmodulesLatest(repo, { recursive: false });
+    expect(r.success).toBe(false);
+    expect(r.syncedPaths).toHaveLength(0);
+    expect(git(join(repo, 'alpha'), 'rev-parse', 'HEAD').trim()).toBe(alphaBefore);
+    expect(git(join(repo, 'beta'), 'rev-parse', 'HEAD').trim()).toBe(betaBefore);
+    // 还原，不影响后续用例
+    git(join(repo, 'beta'), 'remote', 'set-url', 'origin', join(root, 'beta-origin.git'));
+  });
 });

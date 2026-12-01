@@ -54,7 +54,8 @@ interface UpdateSubOptions {
 /**
  * 子模块更新到远程跟踪分支尖端（§8.2 ②/③）。
  * 跟踪分支：.gitmodules 的 submodule.<path>.branch；未配置则 origin/HEAD。
- * 网络失败保留原状态（§11）：任何 fetch 失败即中止且不改动检出。
+ * 网络失败保留原状态（§9.2/§11）：两阶段执行——第一阶段对所有子模块仅
+ * fetch 并预解析目标 SHA，任何失败即中止且零检出；第二阶段才逐个检出。
  */
 export async function updateSubmodulesLatest(
   repoPath: string, opts: UpdateSubOptions
@@ -63,24 +64,43 @@ export async function updateSubmodulesLatest(
   const synced: string[] = [];
   const skipped: { path: string; reason: string }[] = [];
   try {
-    await updateLevel(repoPath, '', opts, synced, skipped);
+    // 阶段一：全部 fetch + 解析目标，不做任何检出
+    const targets = await fetchLevel(repoPath, '', opts, skipped);
+    // 阶段二：所有 fetch 成功后统一检出（预解析 SHA 不会失效，因阶段一未检出）
+    for (const t of targets) {
+      opts.onProgress?.(`checkout ${t.path}`);
+      await execGit(['checkout', t.target], { cwd: t.fullPath });
+      synced.push(t.path);
+      if (!opts.recursive && opts.lockNested) {
+        // "及锁定"：嵌套检出按各层实际检出结果逐层执行（矩阵 #2）
+        await lockNestedLevel(t.fullPath, `${t.path}/`, synced, skipped);
+      }
+    }
     return { repoPath, success: true, syncedPaths: synced, skipped, rollbackPoint };
   } catch (err) {
-    return { repoPath, success: false, syncedPaths: synced, skipped, error: String(err), rollbackPoint };
+    return { repoPath, success: false, syncedPaths: [], skipped, error: String(err), rollbackPoint };
   }
 }
 
-async function updateLevel(
+/** 阶段一的一条解析结果 */
+interface FetchTarget {
+  path: string;
+  fullPath: string;
+  target: string;
+}
+
+async function fetchLevel(
   parent: string, prefix: string, opts: UpdateSubOptions,
-  synced: string[], skipped: { path: string; reason: string }[]
-): Promise<void> {
+  skipped: { path: string; reason: string }[]
+): Promise<FetchTarget[]> {
+  const targets: FetchTarget[] = [];
   const subs = await scanSubmodules(parent);
   for (const sub of subs) {
     if (!sub.initialized || !sub.headSha) {
       skipped.push({ path: prefix + sub.path, reason: '未初始化' });
       continue;
     }
-    opts.onProgress?.(`update ${prefix}${sub.path}`);
+    opts.onProgress?.(`fetch ${prefix}${sub.path}`);
     await execGit(['fetch', 'origin'], { cwd: sub.fullPath });
     // 跟踪分支：.gitmodules 中 submodule.<path>.branch（用子模块路径匹配 key）
     const cfg = await execGit(
@@ -101,14 +121,14 @@ async function updateLevel(
       }
       target = sym.stdout.trim();
     }
-    await execGit(['checkout', target], { cwd: sub.fullPath });
-    synced.push(prefix + sub.path);
+    // 预解析目标为具体 SHA，检出动作推迟到阶段二
+    target = (await execGit(['rev-parse', target], { cwd: sub.fullPath })).stdout.trim();
+    targets.push({ path: prefix + sub.path, fullPath: sub.fullPath, target });
     if (opts.recursive) {
-      await updateLevel(sub.fullPath, `${prefix}${sub.path}/`, opts, synced, skipped);
-    } else if (opts.lockNested) {
-      await lockNestedLevel(sub.fullPath, `${prefix}${sub.path}/`, synced, skipped);
+      targets.push(...await fetchLevel(sub.fullPath, `${prefix}${sub.path}/`, opts, skipped));
     }
   }
+  return targets;
 }
 
 /** "及锁定"：嵌套检出到当前 parent HEAD 记录的 gitlink（每层实际检出结果读取，§8.2 ③） */
