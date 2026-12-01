@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { join } from 'path';
 import { tempDir, initRepo, addSubmodule, commitFile, git } from '../helpers/repos.js';
+import { writeFileSync } from 'fs';
 import { commitPointerChanges } from '../../src/git/committer.js';
 
 describe('commitPointerChanges', () => {
@@ -37,5 +38,22 @@ describe('commitPointerChanges', () => {
     // gitlink 已入库：status 不再显示 softplan 变更
     const status = git(repo, 'status', '--porcelain');
     expect(status).not.toMatch(/softplan/);
+  });
+
+  it('提交范围限定到请求路径：无关暂存变更不被卷入', { timeout: 30000 }, async () => {
+    // 子模块内推进 → 父仓库出现 gitlink 变更
+    commitFile(join(repo, 'softplan'), 'y.txt', 'y\n', 'advance again');
+    // 无关文件已暂存
+    writeFileSync(join(repo, 'unrelated.txt'), 'unrelated\n');
+    git(repo, 'add', 'unrelated.txt');
+    const r = await commitPointerChanges(repo, ['softplan'], 'chore: bump softplan 2');
+    expect(r.success).toBe(true);
+    expect(r.commitSha).toMatch(/^[0-9a-f]{40}$/);
+    // 无关文件仍处于已暂存状态（未被卷入指针提交）
+    const status = git(repo, 'status', '--porcelain');
+    expect(status).toMatch(/^A\s+unrelated\.txt/m);
+    // 该提交的 diff 只含 softplan 路径
+    const diff = git(repo, 'diff-tree', '--no-commit-id', '--name-only', '-r', r.commitSha!);
+    expect(diff.trim().split('\n')).toEqual(['softplan']);
   });
 });
