@@ -30,8 +30,9 @@ export function initRepo(parentDir: string, name: string): string {
   return dir;
 }
 
-/** 写文件并提交 */
+/** 写文件并提交（自动创建父目录） */
 export function commitFile(cwd: string, file: string, content: string, msg: string): void {
+  mkdirSync(join(cwd, file, '..'), { recursive: true });
   writeFileSync(join(cwd, file), content);
   git(cwd, 'add', file);
   git(cwd, 'commit', '-m', msg);
