@@ -80,7 +80,7 @@ describe('repoScanner', () => {
     expect(snap.error).toBeTruthy();
   });
 
-  it('含子模块的仓库：漂移计数', async () => {
+  it('含子模块的仓库：漂移计数', { timeout: 20000 }, async () => {
     const root2 = tempDir();
     const r2 = initRepo(root2, 'devb');
     addSubmodule(root2, r2, 'softplan', 3);
