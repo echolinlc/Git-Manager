@@ -23,24 +23,29 @@ export async function getPointerHistory(
   limit: number
 ): Promise<PointerChange[]> {
   const log = await execGit([
-    'log', '--format=%H%x00%h%x00%s%x00%an%x00%aI', '-n', String(limit), '--', submodulePath,
+    'log', '--first-parent', '--format=%H%x00%h%x00%s%x00%an%x00%aI%x00%P',
+    '-n', String(limit), '--', submodulePath,
   ], { cwd: repoPath, allowNonZero: true });
   if (log.exitCode !== 0) return [];
 
-  const commits: CommitInfo[] = [];
+  const commits: (CommitInfo & { parents: string[] })[] = [];
   for (const line of log.stdout.split('\n')) {
     if (!line.trim()) continue;
-    const [sha, shortSha, subject, author, date] = line.split('\x00');
-    commits.push({ sha, shortSha, subject, author, date });
+    const [sha, shortSha, subject, author, date, parents] = line.split('\x00');
+    commits.push({
+      sha, shortSha, subject, author, date,
+      parents: parents ? parents.trim().split(' ').filter(Boolean) : [],
+    });
   }
 
   const changes: PointerChange[] = [];
-  for (let i = 0; i < commits.length; i++) {
-    const c = commits[i];
+  for (const c of commits) {
     const toSha = await gitlinkAt(repoPath, c.sha, submodulePath);
     if (!toSha) continue; // 该提交删除了此路径或不涉及
-    const fromSha = i + 1 < commits.length
-      ? await gitlinkAt(repoPath, commits[i + 1].sha, submodulePath)
+    // fromSha 取 first-parent 记录的 gitlink：对 merge 提交正确（日志相邻条目
+    // 可能来自另一条分支线）；无父提交（根提交）才是真正的"首次引入"
+    const fromSha = c.parents.length > 0
+      ? await gitlinkAt(repoPath, c.parents[0], submodulePath)
       : '';
     if (fromSha === toSha) continue; // 触及但指针未变
     changes.push({ commit: c, path: submodulePath, fromSha, toSha });
