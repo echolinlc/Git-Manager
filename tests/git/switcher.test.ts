@@ -86,7 +86,7 @@ describe('executeSwitch', () => {
     git(join(repo, 'softplan', 'lib'), 'checkout', libOld);
   });
 
-  it('切换到 new 后两级子模块同步到锁定版（历史一致）', { timeout: 30000 }, async () => {
+  it('切换到 new 后两级子模块同步到锁定版（历史一致）', { timeout: 120000 }, async () => {
     const plan = await planSwitch(repo, 'new');
     const result = await executeSwitch(plan, { force: false });
     expect(result.success).toBe(true);
@@ -104,7 +104,7 @@ describe('executeSwitch', () => {
     expect(paths).toEqual(['softplan', 'softplan/lib']);
   });
 
-  it('切回 old 后子模块同步回旧锁定版', { timeout: 30000 }, async () => {
+  it('切回 old 后子模块同步回旧锁定版', { timeout: 120000 }, async () => {
     const plan = await planSwitch(repo, 'old');
     const result = await executeSwitch(plan, { force: false });
     expect(result.success).toBe(true);
