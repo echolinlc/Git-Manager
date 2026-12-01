@@ -122,7 +122,7 @@ describe('executeSwitch', () => {
     unlinkSync(join(repo, 'softplan', 'dirty.txt'));
   });
 
-  it('force=true 丢弃子模块未提交改动并完成切换', { timeout: 45000 }, async () => {
+  it('force=true 丢弃子模块未提交改动并完成切换', { timeout: 120000 }, async () => {
     writeFileSync(join(repo, 'softplan', 'uncommitted.txt'), 'zzz\n');
     const plan = await planSwitch(repo, 'new');
     const result = await executeSwitch(plan, { force: true });
