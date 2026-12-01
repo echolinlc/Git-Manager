@@ -23,15 +23,15 @@ export async function getPointerHistory(
   limit: number
 ): Promise<PointerChange[]> {
   const log = await execGit([
-    'log', '--format=%H%x00%s%x00%an%x00%aI', '-n', String(limit), '--', submodulePath,
+    'log', '--format=%H%x00%h%x00%s%x00%an%x00%aI', '-n', String(limit), '--', submodulePath,
   ], { cwd: repoPath, allowNonZero: true });
   if (log.exitCode !== 0) return [];
 
   const commits: CommitInfo[] = [];
   for (const line of log.stdout.split('\n')) {
     if (!line.trim()) continue;
-    const [sha, subject, author, date] = line.split('\x00');
-    commits.push({ sha, subject, author, date });
+    const [sha, shortSha, subject, author, date] = line.split('\x00');
+    commits.push({ sha, shortSha, subject, author, date });
   }
 
   const changes: PointerChange[] = [];
