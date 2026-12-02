@@ -77,6 +77,22 @@
       {
         "command": "gitManager.showPointerHistory",
         "title": "查看指针历史"
+      },
+      {
+        "command": "gitManager.openSubmoduleFileDiff",
+        "title": "打开子模块文件 diff"
+      },
+      {
+        "command": "gitManager.stageFile",
+        "title": "暂存文件"
+      },
+      {
+        "command": "gitManager.unstageFile",
+        "title": "取消暂存"
+      },
+      {
+        "command": "gitManager.discardFile",
+        "title": "放弃更改"
       }
     ],
     "menus": {
@@ -154,6 +170,39 @@
         {
           "command": "gitManager.rollbackRepo",
           "when": "false"
+        },
+        {
+          "command": "gitManager.openSubmoduleFileDiff",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.stageFile",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.unstageFile",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.discardFile",
+          "when": "false"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "gitManager.stageFile",
+          "group": "1_modification@1",
+          "when": "scmProvider == git-manager"
+        },
+        {
+          "command": "gitManager.unstageFile",
+          "group": "1_modification@2",
+          "when": "scmProvider == git-manager"
+        },
+        {
+          "command": "gitManager.discardFile",
+          "group": "1_modification@3",
+          "when": "scmProvider == git-manager"
         }
       ]
     },
@@ -169,6 +218,12 @@
           "type": "number",
           "default": 800,
           "description": "文件变化防抖刷新间隔（毫秒）"
+        },
+        "git-manager.scmDepth": {
+          "type": "number",
+          "default": 1,
+          "enum": [0, 1, 2],
+          "description": "子模块 SCM 视图创建深度（0=关闭 1=仅一级 2=含二级）"
         }
       }
     }
