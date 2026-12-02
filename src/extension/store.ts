@@ -1,0 +1,74 @@
+// src/extension/store.ts
+import { scanRepo, resolveVersion } from '../git/index.js';
+import type { RepoSnapshot, SubmoduleState } from '../git/types.js';
+
+/** 防抖器：窗口内多次触发只执行最后一次（§4.3 防抖刷新） */
+export function createDebouncer(windowMs: number, fn: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(fn, windowMs);
+  };
+}
+
+/** 递归填充子模块 version（§7.3：首屏只解析当前检出 SHA） */
+async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<void> {
+  await Promise.all(subs.map(async (s) => {
+    if (!s.initialized || !s.headSha) return;
+    s.version = await resolveVersion(s.fullPath, s.headSha);
+    await fillVersions(s.fullPath, s.nested);
+  }));
+}
+
+/**
+ * 会话级仓库快照缓存。视图层只读此缓存；
+ * refreshAll 由激活、命令、防抖文件事件触发。
+ */
+export class SnapshotStore {
+  private snapshots = new Map<string, RepoSnapshot>();
+  private listeners = new Set<() => void>();
+
+  constructor(private repoPaths: string[]) {}
+
+  setRepos(paths: string[]): void {
+    this.repoPaths = [...new Set(paths)];
+    for (const p of this.repoPaths) {
+      if (!this.snapshots.has(p)) this.snapshots.delete(p); // 触发重新采集
+    }
+  }
+
+  getRepos(): string[] {
+    return [...this.repoPaths];
+  }
+
+  get(repoPath: string): RepoSnapshot | undefined {
+    return this.snapshots.get(repoPath);
+  }
+
+  /** 刷新全部仓库；完成后通知监听者 */
+  async refreshAll(): Promise<void> {
+    await Promise.all(this.repoPaths.map((p) => this.refreshOne(p)));
+    this.listeners.forEach((fn) => fn());
+  }
+
+  private async refreshOne(repoPath: string): Promise<void> {
+    try {
+      const snap = await scanRepo(repoPath);
+      await fillVersions(repoPath, snap.submodules);
+      this.snapshots.set(repoPath, snap);
+    } catch (err) {
+      this.snapshots.set(repoPath, {
+        path: repoPath, name: repoPath.split(/[\\/]/).pop() ?? repoPath,
+        valid: false, error: String(err),
+        head: { kind: 'empty', sha: '', shortSha: '' },
+        branches: [], tags: [], dirty: false, submodules: [], driftedCount: 0,
+      });
+    }
+  }
+
+  /** 快照变化回调（TreeView.refresh 用） */
+  onChange(fn: () => void): { dispose(): void } {
+    this.listeners.add(fn);
+    return { dispose: () => this.listeners.delete(fn) };
+  }
+}
