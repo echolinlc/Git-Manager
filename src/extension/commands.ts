@@ -1,14 +1,15 @@
 // src/extension/commands.ts
 import * as vscode from 'vscode';
+import { basename } from 'path';
 import {
   planSwitch, executeSwitch, updateSubmodulesLatest, commitPointerChanges,
-  rollbackToPoint, execGit,
+  rollbackToPoint, execGit, resolveVersion,
 } from '../git/index.js';
 import {
   planBatch, collectVersionCandidates, executeBatchPlan, scanDirForRepos,
   opKindLabel, isVersionOp, isRecursiveOp,
 } from '../orchestrator/index.js';
-import type { RollbackPoint } from '../git/types.js';
+import type { RollbackPoint, SwitchSubTarget, VersionInfo } from '../git/types.js';
 import type { SnapshotStore } from './store.js';
 import type { StatusBar } from './statusBar.js';
 import type { TreeNode } from '../views/treeNodes.js';
@@ -164,6 +165,42 @@ export function registerCommands(
   });
 }
 
+/**
+ * 确认框中单个子模块目标的描述行（§9.1 提示链路）：
+ * `softplan: v1.8.2+2 (d4e5f6a) → v1.8.0 (b8c9d0e)  [回退2]`
+ * fromSha/toSha 均在子模块工作目录内做五级解析；方向由
+ * `git rev-list --left-right --count fromSha...toSha` 计算
+ * （left=当前独有=回退跨度，right=目标独有=前进跨度）。
+ */
+async function describeSwitchTarget(t: SwitchSubTarget): Promise<string> {
+  if (!t.initialized || !t.fromSha) {
+    return `  ${t.path}: ⊘未初始化（将跳过）`;
+  }
+  if (t.fromSha === t.toSha) {
+    const v = await resolveVersion(t.fullPath, t.fromSha);
+    return `  ${t.path}: ${v.display}（锁定一致）`;
+  }
+  const [fromV, toV] = await Promise.all([
+    resolveVersion(t.fullPath, t.fromSha),
+    resolveVersion(t.fullPath, t.toSha).catch(() => undefined as VersionInfo | undefined),
+  ]);
+  // toSha 是目标父提交里的 gitlink，可能不在子模块已 fetch 的历史里
+  const toDisplay = toV?.display ?? t.toSha.slice(0, 7);
+  // 方向：left=当前独有提交数（回退要跨过的），right=目标独有提交数（前进的）
+  const ab = await execGit(
+    ['rev-list', '--left-right', '--count', `${t.fromSha}...${t.toSha}`],
+    { cwd: t.fullPath, allowNonZero: true },
+  );
+  let direction = '';
+  if (ab.exitCode === 0) {
+    const [back, fwd] = ab.stdout.trim().split(/\s+/).map(Number);
+    if (back > 0 && fwd > 0) direction = `  [回退${back}·前进${fwd}]`;
+    else if (back > 0) direction = `  [回退${back}]`;
+    else if (fwd > 0) direction = `  [前进${fwd}]`;
+  }
+  return `  ${t.path}: ${fromV.display} → ${toDisplay}${direction}`;
+}
+
 /** 切换流程：预检确认 → 执行 → 汇总（§9.1 提示链路） */
 export async function runSwitchFlow(
   repoPath: string,
@@ -176,15 +213,11 @@ export async function runSwitchFlow(
     void vscode.window.showErrorMessage(plan.risks[0].message);
     return;
   }
-  // 确认框：子模块变化 + 风险
-  const lines = plan.targets.map((t) => {
-    const drift = t.fromSha && t.fromSha !== t.toSha
-      ? `${t.fromSha.slice(0, 7)} → ${t.toSha.slice(0, 7)}`
-      : `${t.toSha.slice(0, 7)}（一致）`;
-    return `  ${t.path}: ${drift}`;
-  });
+  // 确认框：子模块变化（含版本解析与方向说明）+ 风险
+  const lines = await Promise.all(plan.targets.map((t) => describeSwitchTarget(t)));
   const riskLines = plan.risks.map((r) => `⚠ ${r.message}`);
-  const detail = [`切换到 ${targetRef}`, ...lines, ...riskLines].join('\n');
+  const repoName = store.get(repoPath)?.name ?? basename(repoPath);
+  const detail = [`切换 ${repoName} → ${targetRef}`, ...lines, ...riskLines].join('\n');
   const hasForceable = plan.risks.some((r) => r.forceable);
   const buttons = ['切换', ...(hasForceable ? ['强制覆盖切换'] : [])];
   const picked = await vscode.window.showWarningMessage('确认切换？', { modal: true, detail }, ...buttons);
