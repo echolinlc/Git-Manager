@@ -61,6 +61,10 @@ export interface SubmoduleState {
   nested: SubmoduleState[];
   /** 已初始化时由 scanRepo 填充 */
   version?: VersionInfo;
+  /** 漂移时对锁定 SHA 的版本解析（fillVersions 填充；展示"锁定: vX.Y.Z"用） */
+  lockedVersion?: VersionInfo;
+  /** 相对父仓库锁定 SHA 的超前/滞后提交数（initialized 且有漂移时填充；无法比较时为 undefined） */
+  aheadBehind?: { ahead: number; behind: number };
 }
 
 /** 单仓库完整快照 */

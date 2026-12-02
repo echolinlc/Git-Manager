@@ -93,10 +93,29 @@ export function makeSubmoduleNode(
   } else {
     const v = sub.version?.display ?? sub.headSha?.slice(0, 7) ?? '';
     const drifted = sub.headSha !== sub.recordedSha;
-    label = `${sub.path}  ${v}${drifted ? ' ⚠漂移' : ''}${sub.conflict ? ' ✗冲突' : sub.dirty ? ' ●脏' : ''}`;
-    tooltip = drifted
-      ? `${sub.path}：当前 ${sub.headSha?.slice(0, 7)} ≠ 锁定 ${sub.recordedSha.slice(0, 7)}（需同步到锁定版本）`
-      : `${sub.path}：与锁定版本一致`;
+    if (!drifted) {
+      label = `${sub.path}  ${v}  ✓与锁定一致${sub.conflict ? ' ✗冲突' : sub.dirty ? ' ●脏' : ''}`;
+      tooltip = `${sub.path}：与锁定版本一致`;
+    } else {
+      const lockedV = sub.lockedVersion?.display ?? sub.recordedSha.slice(0, 7);
+      const curV = sub.version?.display
+        ?? (sub.headSha ? sub.headSha.slice(0, 7) : '');
+      const ab = sub.aheadBehind;
+      const dirBadge = ab
+        ? ab.ahead > 0 && ab.behind > 0 ? `⚠超前${ab.ahead}滞后${ab.behind}`
+          : ab.ahead > 0 ? `⚠超前${ab.ahead}` : `⚠滞后${ab.behind}`
+        : '⚠漂移';
+      label = `${sub.path}  当前: ${curV} · 锁定: ${lockedV}  ${dirBadge}`
+        + `${sub.conflict ? ' ✗冲突' : sub.dirty ? ' ●脏' : ''}`;
+      const dirText = ab
+        ? ab.ahead > 0 && ab.behind > 0
+          ? `当前超前 ${ab.ahead} 个提交、滞后 ${ab.behind} 个提交（需同步回锁定版本）`
+          : ab.ahead > 0
+            ? `当前超前 ${ab.ahead} 个提交（需同步回锁定版本）`
+            : `当前滞后 ${ab.behind} 个提交（需同步回锁定版本）`
+        : '与锁定提交历史不可比较（需同步到锁定版本）';
+      tooltip = `${sub.path}：当前 ${curV}，锁定 ${lockedV}；${dirText}`;
+    }
   }
   return {
     kind, label, tooltip,

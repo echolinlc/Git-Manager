@@ -25,22 +25,58 @@ describe('nodeContext（用于 menus 的 viewItem 匹配）', () => {
 });
 
 describe('nodeLabel / nodeTooltip（子模块版本展示）', () => {
-  it('子模块节点：路径 + version.display + 漂移徽标', () => {
+  it('子模块节点：路径 + 当前版本 + 锁定版本 + 超前/滞后徽标', () => {
     const sub = fakeSub({
-      version: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.8.2 +5 (aaaaaaa)', kind: 'tag-ancestor', nearestTag: 'v1.8.2', distance: 5 },
+      version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.2 +5 (bbbbbbb)', kind: 'tag-ancestor', nearestTag: 'v1.8.2', distance: 5 },
+      lockedVersion: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.8.0 (aaaaaaa)', kind: 'tag', tags: ['v1.8.0'] },
       headSha: 'b'.repeat(40),
+      aheadBehind: { ahead: 2, behind: 0 },
     });
     const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toBe('softplan  v1.8.2 +5 (aaaaaaa) ⚠漂移');
+    expect(nodeLabel(node)).toBe('softplan  当前: v1.8.2 +5 (bbbbbbb) · 锁定: v1.8.0 (aaaaaaa)  ⚠超前2');
+    expect(nodeTooltip(node)).toContain('超前 2 个提交');
     expect(nodeTooltip(node)).toContain('锁定');
   });
 
-  it('干净子模块无漂移徽标', () => {
+  it('漂移且仅有滞后：显示滞后徽标', () => {
+    const sub = fakeSub({
+      version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.0 (bbbbbbb)', kind: 'tag', tags: ['v1.8.0'] },
+      headSha: 'b'.repeat(40),
+      aheadBehind: { ahead: 0, behind: 3 },
+    });
+    const node = makeSubmoduleNode(sub, 1);
+    expect(nodeLabel(node)).toContain('⚠滞后3');
+    expect(nodeLabel(node)).not.toContain('超前');
+  });
+
+  it('漂移且双向：显示超前+滞后组合徽标', () => {
+    const sub = fakeSub({
+      headSha: 'b'.repeat(40),
+      aheadBehind: { ahead: 1, behind: 2 },
+    });
+    const node = makeSubmoduleNode(sub, 1);
+    expect(nodeLabel(node)).toContain('⚠超前1滞后2');
+  });
+
+  it('漂移但无法比较历史（diverged）：仅显示 ⚠漂移', () => {
+    const sub = fakeSub({
+      version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.2 (bbbbbbb)', kind: 'tag', tags: ['v1.8.2'] },
+      headSha: 'b'.repeat(40),
+    });
+    const node = makeSubmoduleNode(sub, 1);
+    expect(nodeLabel(node)).toContain('⚠漂移');
+    expect(nodeLabel(node)).toContain('锁定:');
+    expect(nodeTooltip(node)).toContain('不可比较');
+  });
+
+  it('干净子模块显示与锁定一致徽标', () => {
     const sub = fakeSub({
       version: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.9.0 (aaaaaaa)', kind: 'tag', tags: ['v1.9.0'] },
     });
     const node = makeSubmoduleNode(sub, 1);
+    expect(nodeLabel(node)).toContain('✓与锁定一致');
     expect(nodeLabel(node)).not.toContain('漂移');
+    expect(nodeLabel(node)).not.toContain('超前');
   });
 
   it('未初始化子模块标注', () => {
@@ -55,7 +91,7 @@ describe('nodeLabel / nodeTooltip（子模块版本展示）', () => {
       nested: [fakeSub({ path: 'lib', fullPath: 'C:/r/deva/softplan/lib' })],
     });
     const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toBe('softplan  v0.9.0 (aaaaaaa)');
+    expect(nodeLabel(node)).toBe('softplan  v0.9.0 (aaaaaaa)  ✓与锁定一致');
   });
 });
 

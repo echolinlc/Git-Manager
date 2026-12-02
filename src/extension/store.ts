@@ -1,5 +1,5 @@
 // src/extension/store.ts
-import { scanRepo, resolveVersion } from '../git/index.js';
+import { scanRepo, resolveVersion, execGit } from '../git/index.js';
 import type { RepoSnapshot, SubmoduleState } from '../git/types.js';
 
 /** 防抖器：窗口内多次触发只执行最后一次（§4.3 防抖刷新） */
@@ -16,6 +16,20 @@ async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<voi
   await Promise.all(subs.map(async (s) => {
     if (!s.initialized || !s.headSha) return;
     s.version = await resolveVersion(s.fullPath, s.headSha);
+    if (s.headSha !== s.recordedSha) {
+      // 漂移：同时解析锁定 SHA 的版本 + 计算相对锁定点的超前/滞后
+      // （锁定 SHA 可能不在子模块已 fetch 的历史里，失败则留空）
+      s.lockedVersion = await resolveVersion(s.fullPath, s.recordedSha);
+      const ab = await execGit(
+        ['rev-list', '--left-right', '--count', `${s.recordedSha}...${s.headSha}`],
+        { cwd: s.fullPath, allowNonZero: true },
+      );
+      if (ab.exitCode === 0) {
+        // left=recordedSha 独有提交（滞后） tab right=headSha 独有提交（超前）
+        const [behind, ahead] = ab.stdout.trim().split(/\s+/).map(Number);
+        if (ahead > 0 || behind > 0) s.aheadBehind = { ahead, behind };
+      }
+    }
     await fillVersions(s.fullPath, s.nested);
   }));
 }
