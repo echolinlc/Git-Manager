@@ -28,6 +28,14 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
     if (node.tooltip) item.tooltip = node.tooltip;
     if (node.icon) item.iconPath = new vscode.ThemeIcon(node.icon);
     if (node.contextValue) item.contextValue = node.contextValue;
+    // 指针历史条目：点击触发"切换到此提交并同步子模块"（§6.2 补位）
+    if (node.kind === 'pointer-history-entry' && node.history) {
+      item.command = {
+        title: '切换到此提交并同步子模块',
+        command: 'gitManager.switchToCommit',
+        arguments: [node],
+      };
+    }
     return item;
   }
 
