@@ -1,15 +1,188 @@
 {
   "name": "git-manager",
+  "displayName": "Git Manager — 多仓库子模块管理",
+  "publisher": "local",
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "git-manager",
+          "title": "多仓库管理",
+          "icon": "$(repo)"
+        }
+      ]
+    },
+    "views": {
+      "git-manager": [
+        {
+          "id": "gitManager.overview",
+          "name": "仓库总览"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "gitManager.refresh",
+        "title": "刷新总览",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "gitManager.addRepo",
+        "title": "添加仓库",
+        "icon": "$(add)"
+      },
+      {
+        "command": "gitManager.scanWorkspace",
+        "title": "扫描工作区",
+        "icon": "$(search)"
+      },
+      {
+        "command": "gitManager.checkoutRef",
+        "title": "切换到该分支/标签"
+      },
+      {
+        "command": "gitManager.switchToCommit",
+        "title": "切换到此提交并同步子模块"
+      },
+      {
+        "command": "gitManager.updateSubmodulesLatest",
+        "title": "更新子模块到最新"
+      },
+      {
+        "command": "gitManager.lockSubmoduleTo",
+        "title": "锁定子模块到指定版本"
+      },
+      {
+        "command": "gitManager.batchOp",
+        "title": "批量子模块操作"
+      },
+      {
+        "command": "gitManager.commitPointers",
+        "title": "提交子模块指针"
+      },
+      {
+        "command": "gitManager.rollbackRepo",
+        "title": "回滚本仓库"
+      },
+      {
+        "command": "gitManager.showPointerHistory",
+        "title": "查看指针历史"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "gitManager.refresh",
+          "group": "navigation",
+          "when": "view == gitManager.overview"
+        },
+        {
+          "command": "gitManager.addRepo",
+          "group": "navigation",
+          "when": "view == gitManager.overview"
+        },
+        {
+          "command": "gitManager.scanWorkspace",
+          "group": "navigation",
+          "when": "view == gitManager.overview"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "gitManager.checkoutRef",
+          "group": "1-branch@1",
+          "when": "view == gitManager.overview && viewItem == branch"
+        },
+        {
+          "command": "gitManager.updateSubmodulesLatest",
+          "group": "1-repo@1",
+          "when": "view == gitManager.overview && viewItem == repo"
+        },
+        {
+          "command": "gitManager.commitPointers",
+          "group": "1-repo@2",
+          "when": "view == gitManager.overview && viewItem == repo"
+        },
+        {
+          "command": "gitManager.rollbackRepo",
+          "group": "1-repo@3",
+          "when": "view == gitManager.overview && viewItem == repo"
+        },
+        {
+          "command": "gitManager.lockSubmoduleTo",
+          "group": "1-sub@1",
+          "when": "view == gitManager.overview && viewItem =~ /^submodule/"
+        },
+        {
+          "command": "gitManager.showPointerHistory",
+          "group": "1-sub@2",
+          "when": "view == gitManager.overview && viewItem =~ /^submodule/"
+        },
+        {
+          "command": "gitManager.batchOp",
+          "group": "2-batch@1",
+          "when": "view == gitManager.overview && viewItem == repo"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "gitManager.checkoutRef",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.updateSubmodulesLatest",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.lockSubmoduleTo",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.commitPointers",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.rollbackRepo",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Git Manager",
+      "properties": {
+        "git-manager.repoPaths": {
+          "type": "array",
+          "default": [],
+          "description": "管理的 dev 仓库绝对路径列表"
+        },
+        "git-manager.debounceMs": {
+          "type": "number",
+          "default": 800,
+          "description": "文件变化防抖刷新间隔（毫秒）"
+        }
+      }
+    }
+  },
   "scripts": {
+    "compile": "node esbuild.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --no-file-parallelism",
     "watch": "vitest"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/vscode": "1.85.0",
+    "esbuild": "0.21.5",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
   }
