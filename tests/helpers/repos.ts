@@ -1,6 +1,6 @@
 // tests/helpers/repos.ts
 import { spawnSync } from 'child_process';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'fs';
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -54,9 +54,15 @@ export function addSubmodule(
   name: string,
   ncommits: number
 ): string {
-  const src = initRepo(parentDir, `${name}-src`);
-  for (let i = 1; i < ncommits; i++) {
-    commitFile(src, `f${i}.txt`, `content ${i}\n`, `commit ${i}`);
+  // 源仓库已存在时复用（同一 tempDir 下多个父仓库挂同一 <name>-src，
+  // 多仓库编排 fixture 依赖此语义：各仓库的子模块指向同一源仓库），
+  // ncommits 仅在新建时生效。
+  const src = join(parentDir, `${name}-src`);
+  if (!existsSync(src)) {
+    const created = initRepo(parentDir, `${name}-src`);
+    for (let i = 1; i < ncommits; i++) {
+      commitFile(created, `f${i}.txt`, `content ${i}\n`, `commit ${i}`);
+    }
   }
   git(parentRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', src, name);
   git(parentRepo, 'commit', '-m', `add submodule ${name}`);
