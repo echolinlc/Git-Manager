@@ -7,6 +7,7 @@ import { registerCommands } from './commands.js';
 import { registerWatchers } from './watchers.js';
 import { ScmManager } from '../scm/scmManager.js';
 import { registerDiffContentProvider } from '../scm/diffContent.js';
+import { setGitLogger } from '../git/index.js';
 
 export function activate(context: vscode.ExtensionContext): void {
   const cfg = vscode.workspace.getConfiguration('git-manager');
@@ -25,6 +26,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // SCM 子模块视图 + gitmgr diff 内容提供器（§5.2）
   const output = vscode.window.createOutputChannel('Git Manager');
+  // 输出通道记录每次 git 命令（§13 日志；验收 16）
+  setGitLogger((line) => output.appendLine(line));
   const scmManager = new ScmManager(store, output);
   context.subscriptions.push({ dispose: () => scmManager.disposeAll() });
   registerCommands(context, store, provider, statusBar, scmManager);
