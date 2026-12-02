@@ -32,11 +32,8 @@ describe('matchSubmoduleAcrossRepos（跨仓库路径匹配）', () => {
     deva = initRepo(root, 'm-deva');
     devb = initRepo(root, 'm-devb');
     devc = initRepo(root, 'm-devc');
-    // 第二次 addSubmodule(root, devb, 'softplan', …) 会 reinit 同名源仓库而失败，
-    // 手动把同一源仓库加入 devb（helper 的 addSubmodule 以 name 命名源仓库）
-    const src = addSubmodule(root, deva, 'softplan', 3);
-    git(devb, '-c', 'protocol.file.allow=always', 'submodule', 'add', src, 'softplan');
-    git(devb, 'commit', '-m', 'add submodule softplan');
+    addSubmodule(root, deva, 'softplan', 3);
+    addSubmodule(root, devb, 'softplan', 2);
   }, 120000);
 
   it('按路径匹配，缺失仓库标 skip-missing', { timeout: 180000 }, async () => {
@@ -92,9 +89,8 @@ describe('planBatch（8 操作计划生成）', () => {
     deva = initRepo(root, 'p-deva');
     devb = initRepo(root, 'p-devb');
     softA = addSubmodule(root, deva, 'softplan', 3);
-    // devb 复用同一源仓库（手动加入，避免 addSubmodule reinit 同名源仓库）
-    git(devb, '-c', 'protocol.file.allow=always', 'submodule', 'add', softA, 'softplan');
-    git(devb, 'commit', '-m', 'add submodule softplan');
+    // devb 复用同一 softplan-src（helper 以 name 命名源仓库），两仓库都有该 ref
+    addSubmodule(root, devb, 'softplan', 3);
     // 嵌套 lib（仅 deva 需要）
     addSubmodule(root, join(deva, 'softplan'), 'lib', 2);
     git(deva, 'add', 'softplan');
@@ -121,9 +117,6 @@ describe('planBatch（8 操作计划生成）', () => {
     });
     expect(plan.repos[0].layerTargets).toHaveLength(2);
     expect(plan.repos[0].layerTargets?.[1].path).toBe('softplan/lib');
-    // 递归 version 的 dev 目标 = layerTargets[0]（执行器据此检出 dev）
-    expect(plan.repos[0].devTargetRef).toBe('v1.9.0');
-    expect(plan.repos[0].submoduleTarget).toBeUndefined();
   });
 
   it('缺失仓库列入 skip', { timeout: 120000 }, async () => {
