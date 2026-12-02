@@ -5,7 +5,7 @@ import { writeFileSync } from 'fs';
 import {
   tempDir, initRepo, addSubmodule, createTag, git, commitFile,
 } from '../helpers/repos.js';
-import { planBatch } from '../../src/orchestrator/batchPlanner.js';
+import { planBatch, planBatchMulti } from '../../src/orchestrator/batchPlanner.js';
 import { executeBatchPlan, executeBatchPlans, mergeBatchResults } from '../../src/orchestrator/seriesExecutor.js';
 import type { BatchResult } from '../../src/orchestrator/types.js';
 
