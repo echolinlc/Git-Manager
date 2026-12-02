@@ -9,7 +9,7 @@ await esbuild.build({
   format: 'cjs',
   platform: 'node',
   target: 'node18',
-  outfile: 'dist/extension.js',
+  outfile: 'dist/extension.cjs',
   external: ['vscode'],
   sourcemap: !production,
   minify: production,
