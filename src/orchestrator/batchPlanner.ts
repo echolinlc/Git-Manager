@@ -171,3 +171,30 @@ export async function planBatch(
   const skipCount = repos.filter((r) => r.status !== 'ok').length;
   return { op, submodulePath, repos, execCount, skipCount };
 }
+
+/**
+ * 多子模块批量：每个子模块独立生成计划，返回数组（执行按顺序）。
+ * 同一目标版本施加到全部选中子模块；version-recursive 的逐层目标以
+ * 第一个子模块为锚（嵌套层路径只对第一个子模块有意义），其余子模块
+ * 只取第一层目标（自身路径 + 选定 ref）。
+ */
+export async function planBatchMulti(
+  repoPaths: string[],
+  submodulePaths: string[],
+  op: BatchOpKind,
+  spec: BatchTargetSpec = {}
+): Promise<BatchPlan[]> {
+  return Promise.all(submodulePaths.map((path, i) => {
+    let subSpec = spec;
+    if (isRecursiveOp(op) && spec.layerTargets?.length) {
+      const first = spec.layerTargets[0];
+      subSpec = {
+        layerTargets: [
+          { path, target: first.target, targetKind: first.targetKind },
+          ...(i === 0 ? spec.layerTargets.slice(1) : []),
+        ],
+      };
+    }
+    return planBatch(repoPaths, path, op, subSpec);
+  }));
+}

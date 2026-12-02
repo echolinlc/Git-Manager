@@ -9,7 +9,7 @@ import { openSubmoduleDiff } from '../scm/diffContent.js';
 import { showGitlinkDetail } from '../scm/gitlinkDetail.js';
 import type { ScmManager } from '../scm/scmManager.js';
 import {
-  planBatch, collectVersionCandidates, executeBatchPlan, scanDirForRepos,
+  planBatchMulti, collectVersionCandidates, executeBatchPlans, mergeBatchResults, scanDirForRepos,
   opKindLabel, isVersionOp, isRecursiveOp,
 } from '../orchestrator/index.js';
 import type { LayerTarget } from '../orchestrator/index.js';
@@ -125,8 +125,21 @@ export function registerCommands(
     await store.refreshAll();
   });
 
-  reg('gitManager.commitPointers', async (node: TreeNode) => {
-    if (!node.repoPath || !node.snapshot) return;
+  reg('gitManager.commitPointers', async (...args: unknown[]) => {
+    // gitlink-change 节点：只提交该子模块路径
+    const node = args.find(
+      (a) => typeof a === 'object' && a !== null && 'kind' in (a as object),
+    ) as TreeNode | undefined;
+    if (node?.kind === 'gitlink-change' && node.repoPath && node.submodulePath) {
+      const r = await commitPointerChanges(
+        node.repoPath, [node.submodulePath],
+        `chore: 更新子模块指针 ${node.submodulePath}`,
+      );
+      showResult(r.success ? `已提交 ${r.commitSha?.slice(0, 7)}` : `提交失败: ${r.error}`);
+      await store.refreshAll();
+      return;
+    }
+    if (!node?.repoPath || !node.snapshot) return;
     const paths = node.snapshot.submodules
       .filter((s) => s.initialized && s.headSha !== s.recordedSha)
       .map((s) => s.path);
@@ -186,8 +199,23 @@ export function registerCommands(
 
   // ---- SCM 子模块命令 ----
 
-  /** 资源状态点击 diff：state 为 'staged'|'unstaged'|'untracked'（submoduleSCM 传入） */
-  reg('gitManager.openSubmoduleFileDiff', async (subFullPath: string, filePath: string, state: string) => {
+  /** 资源状态点击 diff：参数为总览树 sub-change 节点或 SCM 传入的 (subFullPath, filePath, state) */
+  reg('gitManager.openSubmoduleFileDiff', async (...args: unknown[]) => {
+    let subFullPath: string | undefined;
+    let filePath: string | undefined;
+    let state: string;
+    const first = args[0];
+    if (typeof first === 'object' && first !== null && 'subFullPath' in (first as object)) {
+      // 总览树节点：状态由 description 反查
+      const node = first as { subFullPath: string; label: string; description?: string };
+      subFullPath = node.subFullPath;
+      // rename 形式 label（orig → current）取当前路径
+      filePath = node.label.split(' → ').pop() ?? node.label;
+      state = node.description === '已暂存' ? 'staged'
+        : node.description === '未跟踪' ? 'untracked' : 'unstaged';
+    } else {
+      [subFullPath, filePath, state] = args as [string, string, string];
+    }
     if (typeof subFullPath !== 'string' || typeof filePath !== 'string') return;
     if (state === 'staged') {
       await openSubmoduleDiff(subFullPath, filePath, { staged: true });
@@ -203,8 +231,19 @@ export function registerCommands(
    * 从 SCM 资源右键菜单参数定位子模块与相对文件路径。
    * 菜单参数签名 (resourceGroup, resourceState)：resourceState.resourceUri 是文件 Uri。
    * 通过文件 Uri 对 ScmManager 已知 subFullPath 做最长前缀匹配（嵌套子模块时取最深处）。
+   * 总览树内联变更节点（Task 4）：TreeNode 携带 subFullPath + label（文件相对路径），
+   * 不依赖 scmManager 的注册表（SCM 视图可能未开启）。
    */
   function locateSubFile(args: unknown[]): { subFullPath: string; filePath: string } | undefined {
+    // 总览树节点路径优先（节点载荷明确，无前缀匹配歧义）
+    const node = args.find(
+      (a) => typeof a === 'object' && a !== null && 'subFullPath' in (a as object) && 'kind' in (a as object),
+    ) as { subFullPath?: string; label?: string } | undefined;
+    if (node?.subFullPath && typeof node.label === 'string') {
+      // rename 形式 label（orig → current）取当前路径
+      const filePath = node.label.split(' → ').pop() ?? node.label;
+      return { subFullPath: node.subFullPath, filePath };
+    }
     const uri = args.find((a) => a instanceof vscode.Uri) as vscode.Uri | undefined;
     if (!uri || !scmManager) return undefined;
     const fsPath = uri.fsPath.replace(/\\/g, '/');
@@ -222,6 +261,7 @@ export function registerCommands(
     if (!loc) return;
     await execGit(['add', '--', loc.filePath], { cwd: loc.subFullPath });
     await scmManager?.refreshAll();
+    await store.refreshAll();
   });
 
   reg('gitManager.unstageFile', async (...args: unknown[]) => {
@@ -229,6 +269,7 @@ export function registerCommands(
     if (!loc) return;
     await execGit(['reset', '--', loc.filePath], { cwd: loc.subFullPath });
     await scmManager?.refreshAll();
+    await store.refreshAll();
   });
 
   reg('gitManager.discardFile', async (...args: unknown[]) => {
@@ -249,6 +290,7 @@ export function registerCommands(
       await execGit(['checkout', '--', loc.filePath], { cwd: loc.subFullPath });
     }
     await scmManager?.refreshAll();
+    await store.refreshAll();
   });
 
   reg('gitManager.commitSubmodule', async (...args: unknown[]) => {
@@ -275,15 +317,29 @@ export function registerCommands(
   });
 
   reg('gitManager.showGitlinkDetail', async (node: TreeNode) => {
-    if (!node.repoPath || !node.sub) return;
+    if (!node.repoPath) return;
+    // gitlink-change 节点：subFullPath 是子模块工作目录、submodulePath 是相对路径
+    if (node.kind === 'gitlink-change' && node.subFullPath) {
+      await showGitlinkDetail(node.repoPath, node.submodulePath ?? node.label, node.subFullPath);
+      return;
+    }
+    if (!node.sub) return;
     await showGitlinkDetail(node.repoPath, node.submodulePath ?? node.sub.path, node.sub.fullPath);
   });
 }
 
+/** 父仓库当前 HEAD 展示（分支: main (shortSha)；标签: 标签名；分离: (shortSha)） */
+function curHeadDisplay(snap: { head: { kind: string; name?: string; shortSha: string } } | undefined): string {
+  const h = snap?.head;
+  if (!h || h.kind === 'empty') return '空仓库';
+  if (h.kind === 'branch') return `${h.name} (${h.shortSha})`;
+  if (h.kind === 'tag') return h.name!;
+  return `(${h.shortSha})`;
+}
+
 /**
- * 确认框中单个子模块目标的描述行（§9.1 提示链路）：
- *   softplan    从 v1.8.2+2 (d4e5f6a)
- *               到 v1.8.0 (b8c9d0e) — "目标提交主题" (2026-11-20)
+ * 确认框中单个子模块目标的描述行（§9.1 提示链路，父子格式）：
+ *   子  softplan      当前：v1.8.2+2  锁定：v1.8.0 — "目标提交主题" (2026-11-20)
  * fromSha/toSha 均在子模块工作目录内做五级解析；
  * 目标提交的主题与日期取自子模块内 `git log -1 <toSha>`（取不到则省略）。
  */
@@ -305,28 +361,68 @@ async function describeTargetCommit(
 async function describeSwitchTarget(
   t: SwitchSubTarget,
   pathPad: number,
+  depth: number,
 ): Promise<string> {
-  const pathCol = t.path.padEnd(pathPad + 2);
+  const indent = '  '.repeat(depth); // 嵌套子模块缩进
+  const prefix = '子'.padEnd(2) + '  ';
+  const pathCol = (indent + t.path).padEnd(indent.length + pathPad + 2);
   if (!t.initialized || !t.fromSha) {
-    return `  ${pathCol}⊘未初始化（将跳过）`;
+    return `${prefix}${pathCol}⊘未初始化（将跳过）`;
   }
-  const indent = '  ';
   if (t.fromSha === t.toSha) {
     const v = await resolveVersion(t.fullPath, t.fromSha);
-    return `${indent}${pathCol}✓ ${v.display}（已是锁定版本）`;
+    return `${prefix}${pathCol}✓ ${v.display}（已是锁定版本）`;
   }
   const [fromV, toV] = await Promise.all([
     resolveVersion(t.fullPath, t.fromSha),
     resolveVersion(t.fullPath, t.toSha).catch(() => undefined as VersionInfo | undefined),
   ]);
   // toSha 是目标父提交里的 gitlink，可能不在子模块已 fetch 的历史里
-  const toDisplay = toV?.display ?? `提交 ${t.toSha.slice(0, 7)}`;
+  const curDisplay = `当前：${fromV.display}`;
+  const toDisplay = toV?.display ? `锁定：${toV.display}` : `锁定：提交 ${t.toSha.slice(0, 7)}`;
   const targetInfo = await describeTargetCommit(t.fullPath, t.toSha);
   const targetNote = targetInfo ? ` — “${targetInfo.subject}” (${targetInfo.date})` : '';
-  return [
-    `${indent}${pathCol}从 ${fromV.display}`,
-    `${indent}${indent}${pathCol.replace(/\S/g, ' ')}到 ${toDisplay}${targetNote}`,
-  ].join('\n');
+  return `${prefix}${pathCol}${curDisplay}  ${toDisplay}${targetNote}`;
+}
+
+/**
+ * 递归收集切换目标的嵌套子模块行（targetsAt 只列一级；
+ * 在父模块的目标提交树内逐层 ls-tree 展开 gitlink，深度仅一层——
+ * 确认框展示以二级嵌套为上限，更深层级由递归同步自动处理）。
+ */
+async function collectNestedTargets(
+  parentWorkDir: string,
+  parentFull: string,
+  parentToSha: string,
+): Promise<{ t: SwitchSubTarget; depth: number }[]> {
+  const nestedLs = await execGit(['ls-tree', 'HEAD', '--'], { cwd: parentWorkDir, allowNonZero: true });
+  const out: { t: SwitchSubTarget; depth: number }[] = [];
+  for (const line of nestedLs.stdout.split('\n')) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 4 || cols[1] !== '160000') continue; // 只取 gitlink
+    const childPath = cols[3];
+    const childWorkDir = `${parentWorkDir}/${childPath}`;
+    const headR = await execGit(['rev-parse', 'HEAD'], { cwd: childWorkDir, allowNonZero: true });
+    out.push({
+      t: {
+        path: `${parentFull}/${childPath}`,
+        fullPath: childWorkDir,
+        initialized: headR.exitCode === 0,
+        fromSha: headR.exitCode === 0 ? headR.stdout.trim() : undefined,
+        // 深层目标 SHA 在父模块的目标提交树内查（查不到时行省略）
+        toSha: await resolveNestedGitlink(parentWorkDir, parentToSha || 'HEAD', childPath),
+      },
+      depth: 1,
+    });
+  }
+  return out;
+}
+
+/** 在 parent 的目标提交树内查 child 子模块的 gitlink SHA（查不到返回空串） */
+async function resolveNestedGitlink(parentWorkDir: string, parentSha: string, childPath: string): Promise<string> {
+  const r = await execGit(['ls-tree', parentSha, '--', childPath], { cwd: parentWorkDir, allowNonZero: true });
+  const cols = r.stdout.trim().split(/\s+/);
+  return cols.length >= 3 && r.exitCode === 0 ? cols[2] : '';
 }
 
 /** 切换流程：预检确认 → 执行 → 汇总（§9.1 提示链路） */
@@ -342,15 +438,28 @@ export async function runSwitchFlow(
     void vscode.window.showErrorMessage(plan.risks[0].message);
     return;
   }
-  // 确认框：子模块变化（具体版本 + 目标提交说明）+ 风险
+  // 确认框（父子格式）：父行 + 每个子模块一行（嵌套缩进）+ 风险
   const pathPad = Math.max(...plan.targets.map((t) => t.path.length), 0);
-  const lines = await Promise.all(plan.targets.map((t) => describeSwitchTarget(t, pathPad)));
+  const subLines: string[] = [];
+  for (const t of plan.targets) {
+    subLines.push(await describeSwitchTarget(t, pathPad, 0));
+    // 嵌套子模块行（初始化且工作目录存在时展开）
+    if (t.initialized) {
+      const nested = await collectNestedTargets(t.fullPath, t.path, t.toSha);
+      for (const { t: nt, depth } of nested) {
+        if (!nt.toSha) continue;
+        subLines.push(await describeSwitchTarget(nt, pathPad, depth));
+      }
+    }
+  }
   const riskLines = plan.risks.map((r) => `⚠ ${r.message}`);
   const repoName = store.get(repoPath)?.name ?? basename(repoPath);
+  const parentLine = `父  ${repoName.padEnd(Math.max(repoName.length, pathPad) + 2)}${curHeadDisplay(store.get(repoPath))} → ${targetRef}`;
   const detail = [
     `将切换 ${repoName} → ${targetRef}`,
     '',
-    ...lines,
+    parentLine,
+    ...subLines,
     '',
     riskLines.length ? '风险：\n' + riskLines.join('\n') : '风险：无',
   ].join('\n');
@@ -410,9 +519,10 @@ function makeRepoNodeForCommand(store: SnapshotStore, repoPath: string): TreeNod
 }
 
 /**
- * 批量操作流程：选子模块 → 选操作 → 选版本 → 确认 → 执行 → 汇总（§8.3 六步）。
+ * 批量操作流程：选子模块（多选）→ 选操作 → 选版本 → 确认 → 执行 → 汇总（§8.3 六步）。
  * repoPaths 来自视图多选状态（TreeView 多选时命令参数携带选中仓库节点），
- * 无多选时为全部管理仓库。
+ * 无多选时为全部管理仓库。子模块为多选：同一操作与目标版本施加到全部选中子模块，
+ * 每个子模块独立生成计划并顺序执行。
  */
 async function showBatchFlow(
   repoPaths: string[],
@@ -423,15 +533,18 @@ async function showBatchFlow(
     void vscode.window.showInformationMessage('尚未添加任何仓库');
     return;
   }
-  // 1. 选子模块路径（取第一个有效仓库的子模块列表）
-  const firstRepo = store.get(repoPaths[0]);
-  const candidates = (firstRepo?.submodules ?? []).map((s) => s.path);
-  if (!candidates.length) {
+  // 1. 选子模块（多选）：名称↔路径映射取自第一个有效仓库的 .gitmodules
+  const subItems = await listSubmoduleChoices(repoPaths[0]);
+  if (!subItems.length) {
     void vscode.window.showInformationMessage('仓库没有子模块');
     return;
   }
-  const subPath = await vscode.window.showQuickPick(candidates, { placeHolder: '选择要操作的子模块' });
-  if (!subPath) return;
+  const pickedSubs = await vscode.window.showQuickPick(subItems, {
+    canPickMany: true,
+    placeHolder: '选择要批量操作的子模块（将在所有选中仓库中按名称匹配）',
+  });
+  if (!pickedSubs?.length) return;
+  const subPaths = pickedSubs.map((s) => s.path);
   // 2. 选操作
   const ops = [
     'latest', 'latest-lock', 'latest-recursive', 'latest-lock-recursive',
@@ -443,21 +556,23 @@ async function showBatchFlow(
   );
   if (!opPicked) return;
   const op = opPicked.op;
-  // 3. 版本选择（version 类）
-  let spec: Parameters<typeof planBatch>[3] = {};
+  // 3. 版本选择（version 类）：同一版本施加到全部选中子模块；
+  //    递归逐层选择锚定在第一个选中子模块
+  let spec: Parameters<typeof planBatchMulti>[3] = {};
   if (isVersionOp(op)) {
     const cands = await collectVersionCandidates(repoPaths, '');
     const picked = await pickVersion(cands);
     if (!picked) return;
     if (isRecursiveOp(op)) {
       // 递归：首层已选，逐层 QuickPick 选择嵌套子模块与各自目标（§8.1 递归语义）
+      const anchorPath = subPaths[0];
       const layerTargets: LayerTarget[] = [{
-        path: subPath, target: picked.name, targetKind: picked.kind,
+        path: anchorPath, target: picked.name, targetKind: picked.kind,
       }];
       // 逐层选择循环：以第一个仓库的子模块树为参考
       //（各仓库嵌套结构一致是使用前提；缺失的仓库执行时按计划跳过/标注风险）
-      let currentPrefix = subPath;
-      let subs = (await scanSubmodules(repoPaths[0])).find((s) => s.path === subPath);
+      let currentPrefix = anchorPath;
+      let subs = (await scanSubmodules(repoPaths[0])).find((s) => s.path === anchorPath);
       let level = 1;
       while (subs && subs.nested.length > 0) {
         let chosen: (typeof subs.nested)[number];
@@ -502,29 +617,36 @@ async function showBatchFlow(
       spec = { target: picked.name, targetKind: picked.kind };
     }
   }
-  // 4. 计划 + 聚合确认
-  const plan = await planBatch(repoPaths, subPath, op, spec);
-  const detailLines = [`仓库: ${repoPaths.length} 个`, ...plan.repos.map((r) =>
-    r.status === 'ok' ? `✓ ${r.repoName}: ${opKindLabel(op)}` : `⊘ ${r.repoName}: ${r.skipReason}`,
-  )];
+  // 4. 计划（每子模块一份）+ 聚合确认
+  const plans = await planBatchMulti(repoPaths, subPaths, op, spec);
+  const detailLines = [`仓库: ${repoPaths.length} 个, 子模块: ${subPaths.length} 个`];
+  for (const plan of plans) {
+    detailLines.push(...plan.repos.map((r) =>
+      r.status === 'ok' ? `✓ ${r.repoName}: ${r.submodulePath} ${opKindLabel(op)}` : `⊘ ${r.repoName}: ${r.submodulePath} ${r.skipReason}`,
+    ));
+  }
+  const totalExec = plans.reduce((acc, p) => acc + p.execCount, 0);
+  const totalSkip = plans.reduce((acc, p) => acc + p.skipCount, 0);
+  const subLabel = subPaths.join(', ');
   const picked2 = await vscode.window.showWarningMessage(
-    `批量: ${opKindLabel(op)} ${subPath}（${plan.execCount} 执行 / ${plan.skipCount} 跳过）`,
+    `批量: ${opKindLabel(op)} ${subLabel}（${totalExec} 执行 / ${totalSkip} 跳过）`,
     { modal: true, detail: detailLines.join('\n') }, '执行',
   );
   if (picked2 !== '执行') return;
   // 5. 执行（取消语义：当前仓库完成后停止，后续标记 cancelled）
-  const result = await vscode.window.withProgress(
+  const results = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `批量 ${opKindLabel(op)}`, cancellable: true },
-    (_p, token) => executeBatchPlan(plan, {
+    (_p, token) => executeBatchPlans(plans, {
       onProgress: (cur, total, name) => statusBar.setProgress(`批量 (${cur}/${total}) ${name}`),
       shouldCancel: () => token.isCancellationRequested,
     }),
   );
-  // 6. 汇总
-  const summary = `成功 ${result.successCount} / 失败 ${result.failedCount} / 跳过 ${result.skippedCount}${result.cancelled ? ' / 已取消' : ''}`;
-  const failed = result.results.filter((r) => r.status === 'failed');
+  // 6. 汇总（跨全部子模块计划聚合计数）
+  const merged = mergeBatchResults(results);
+  const summary = `成功 ${merged.successCount} / 失败 ${merged.failedCount} / 跳过 ${merged.skippedCount}${merged.cancelled ? ' / 已取消' : ''}`;
+  const failed = merged.results.filter((r) => r.status === 'failed');
   const failDetail = failed.map((f) => `✗ ${f.repoName}: ${f.error}`).join('\n');
-  if (result.failedCount) {
+  if (merged.failedCount) {
     void vscode.window.showWarningMessage(`批量完成: ${summary}`, { modal: true, detail: failDetail }, '回滚失败的仓库')
       .then(async (pick) => {
         if (pick !== '回滚失败的仓库') return;
@@ -536,16 +658,68 @@ async function showBatchFlow(
   } else {
     void vscode.window.showInformationMessage(`批量完成: ${summary}`);
   }
-  // 7. 询问提交指针
+  // 7. 询问提交指针：每仓库一次提交覆盖全部选中子模块路径
   const commitPick = await vscode.window.showInformationMessage(
     '各父仓库指针可能已变更，是否批量提交？', '提交', '跳过',
   );
   if (commitPick === '提交') {
-    for (const r of result.results.filter((x) => x.status === 'success')) {
-      await commitPointerChanges(r.repoPath, [subPath], `chore: 批量 ${opKindLabel(op)} ${subPath}`);
+    const successRepos = [...new Set(
+      merged.results.filter((x) => x.status === 'success').map((x) => x.repoPath),
+    )];
+    for (const rp of successRepos) {
+      await commitPointerChanges(rp, subPaths, `chore: 批量 ${opKindLabel(op)} ${subLabel}`);
     }
   }
   await store.refreshAll();
+}
+
+/** 子模块选择项：label = 名称（嵌套为 父/子 形式），description = 相对路径 */
+interface SubmoduleChoiceItem {
+  label: string;
+  description: string;
+  path: string;
+}
+
+/**
+ * 读 .gitmodules 构建名称↔路径映射（submodule.<name>.path），
+ * 嵌套子模块列表为 父名/子名 标签 + 相对仓库根完整路径。
+ */
+async function listSubmoduleChoices(repoPath: string): Promise<SubmoduleChoiceItem[]> {
+  const cfg = await execGit(['config', '-f', '.gitmodules', '--list'], {
+    cwd: repoPath, allowNonZero: true,
+  });
+  const nameToPath = new Map<string, string>();
+  for (const line of cfg.stdout.split('\n')) {
+    // submodule.<name>.path=<path>（name 可能含点，从两端锚定解析）
+    const m = line.match(/^submodule\.(.+)\.path=(.+)$/);
+    if (m) {
+      nameToPath.set(m[1], m[2].trim());
+    }
+  }
+  const items: SubmoduleChoiceItem[] = [];
+  // 一级子模块直接列出；嵌套子模块递归扫描并标注 父路径 前缀
+  const walk = async (parent: string, parentPrefix: string, parentName: string): Promise<void> => {
+    const subs = await scanSubmodules(parent);
+    for (const s of subs) {
+      const fullPath = parentPrefix ? `${parentPrefix}/${s.path}` : s.path;
+      if (!parentPrefix) {
+        // 一级：用 .gitmodules 名称（与用户在 .gitmodules 中看到的一致）
+        const name = [...nameToPath.entries()].find(([, p]) => p === s.path)?.[0] ?? s.path;
+        items.push({ label: name, description: s.path, path: s.path });
+      } else {
+        items.push({
+          label: `${parentName}/${s.path}`,
+          description: fullPath,
+          path: fullPath,
+        });
+      }
+      if (s.initialized && s.fullPath) {
+        await walk(s.fullPath, fullPath, s.path);
+      }
+    }
+  };
+  await walk(repoPath, '', '');
+  return items;
 }
 
 /** 版本候选 QuickPick（单层与递归首层共用）：交集优先，并集标注缺失仓库 */

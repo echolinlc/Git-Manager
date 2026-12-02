@@ -44,6 +44,54 @@ export async function executeBatchPlan(
   };
 }
 
+/**
+ * 多子模块批量执行：plans 顺序执行（每个 plan 内部仍按仓库逐个执行）。
+ * 取消传播：某个 plan 被取消后，后续 plan 的全部仓库直接标记 cancelled。
+ */
+export async function executeBatchPlans(
+  plans: BatchPlan[],
+  opts: SeriesExecutorOptions
+): Promise<BatchResult[]> {
+  const results: BatchResult[] = [];
+  let cancelled = false;
+  for (const plan of plans) {
+    if (cancelled) {
+      results.push({
+        op: plan.op, submodulePath: plan.submodulePath,
+        results: plan.repos.map((rp) => ({ repoPath: rp.repoPath, repoName: rp.repoName, status: 'cancelled' as const })),
+        successCount: 0, failedCount: 0,
+        skippedCount: 0, cancelledCount: plan.repos.length, cancelled: true,
+      });
+      continue;
+    }
+    const r = await executeBatchPlan(plan, opts);
+    if (r.cancelled) cancelled = true;
+    results.push(r);
+  }
+  return results;
+}
+
+/** 多计划结果合并（汇总计数跨计划累加，results 拼接；op 取首个非 cancelled 计划的） */
+export function mergeBatchResults(results: BatchResult[]): BatchResult {
+  if (results.length === 0) {
+    throw new Error('mergeBatchResults: empty results');
+  }
+  const merged: BatchResult = {
+    op: results[0].op,
+    submodulePath: results.map((r) => r.submodulePath).join(', '),
+    results: results.flatMap((r) => r.results),
+    successCount: 0, failedCount: 0, skippedCount: 0, cancelledCount: 0,
+    cancelled: results.some((r) => r.cancelled),
+  };
+  for (const r of results) {
+    merged.successCount += r.successCount;
+    merged.failedCount += r.failedCount;
+    merged.skippedCount += r.skippedCount;
+    merged.cancelledCount += r.cancelledCount;
+  }
+  return merged;
+}
+
 /** 执行单仓库计划：dev 更新 → 子模块更新（8 操作矩阵 §8.2 执行顺序） */
 async function executeRepoPlan(
   rp: RepoBatchPlan,

@@ -6,7 +6,8 @@ import {
   tempDir, initRepo, addSubmodule, createTag, git, commitFile,
 } from '../helpers/repos.js';
 import { planBatch } from '../../src/orchestrator/batchPlanner.js';
-import { executeBatchPlan } from '../../src/orchestrator/seriesExecutor.js';
+import { executeBatchPlan, executeBatchPlans, mergeBatchResults } from '../../src/orchestrator/seriesExecutor.js';
+import type { BatchResult } from '../../src/orchestrator/types.js';
 
 describe('executeBatchPlan', { timeout: 180000 }, () => {
   let root: string;
@@ -123,5 +124,73 @@ describe('executeBatchPlan', { timeout: 180000 }, () => {
     const failed = result.results.filter((r) => r.status === 'failed');
     expect(failed.map((f) => f.repoPath).sort()).toEqual([devb, devc].sort());
     expect(failed.every((f) => f.error)).toBe(true);
+  });
+});
+
+describe('executeBatchPlans / mergeBatchResults（多子模块顺序执行）', () => {
+  let root: string;
+  let deva: string;
+  let devb: string;
+  let devc: string; // 无子模块
+
+  beforeAll(() => {
+    root = tempDir();
+    deva = initRepo(root, 'mm-deva');
+    devb = initRepo(root, 'mm-devb');
+    devc = initRepo(root, 'mm-devc');
+    addSubmodule(root, deva, 'softplan', 3);
+    addSubmodule(root, devb, 'softplan', 3);
+    addSubmodule(root, deva, 'relay', 2);
+    addSubmodule(root, devb, 'relay', 2);
+    createTag(join(root, 'softplan-src'), 'v1.9.0');
+    createTag(join(root, 'relay-src'), 'v1.9.0');
+    for (const d of [deva, devb]) {
+      createTag(d, 'v1.9.0');
+      git(join(d, 'softplan'), 'fetch', 'origin', '--tags');
+      git(join(d, 'relay'), 'fetch', 'origin', '--tags');
+    }
+  }, 180000);
+
+  it('两个计划顺序执行：全部成功，结果按计划拼接', { timeout: 240000 }, async () => {
+    const plans = await planBatchMulti([deva, devb], ['softplan', 'relay'], 'version', {
+      target: 'v1.9.0', targetKind: 'tag',
+    });
+    const results = await executeBatchPlans(plans, {});
+    expect(results).toHaveLength(2);
+    expect(results.every((r) => r.successCount === 2)).toBe(true);
+    // 子模块实际检出 v1.9.0
+    const softTip = git(join(root, 'softplan-src'), 'rev-parse', 'v1.9.0').trim();
+    expect(git(join(deva, 'softplan'), 'rev-parse', 'HEAD').trim()).toBe(softTip);
+  });
+
+  it('取消传播：第一个计划取消后，后续计划全部直接标记 cancelled', { timeout: 240000 }, async () => {
+    // 恢复分支 HEAD（前序 version 检出为 detached）
+    for (const d of [deva, devb]) {
+      git(d, 'checkout', 'main');
+      git(d, 'reset', '--hard', 'main');
+    }
+    const plans = await planBatchMulti([deva, devb], ['softplan', 'relay'], 'latest');
+    let calls = 0;
+    const results = await executeBatchPlans(plans, {
+      shouldCancel: () => ++calls > 2, // 第一个计划执行到第二个仓库后取消
+    });
+    expect(results[0].cancelled).toBe(true);
+    expect(results[1].cancelled).toBe(true);
+    expect(results[1].cancelledCount).toBe(2);
+    expect(results[1].successCount).toBe(0);
+  });
+
+  it('mergeBatchResults：计数累加，results 拼接', { timeout: 120000 }, async () => {
+    const fake: BatchResult[] = [
+      { op: 'latest', submodulePath: 'softplan', results: [], successCount: 2, failedCount: 1, skippedCount: 0, cancelledCount: 0, cancelled: false },
+      { op: 'latest', submodulePath: 'relay', results: [], successCount: 1, failedCount: 0, skippedCount: 2, cancelledCount: 1, cancelled: true },
+    ];
+    const merged = mergeBatchResults(fake);
+    expect(merged.successCount).toBe(3);
+    expect(merged.failedCount).toBe(1);
+    expect(merged.skippedCount).toBe(2);
+    expect(merged.cancelledCount).toBe(1);
+    expect(merged.cancelled).toBe(true);
+    expect(merged.submodulePath).toBe('softplan, relay');
   });
 });

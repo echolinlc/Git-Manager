@@ -67,6 +67,10 @@ export interface SubmoduleState {
   aheadBehind?: { ahead: number; behind: number };
   /** 相对最新分支（origin/HEAD 指向分支尖端）的超前/滞后提交数（无法确定或不可比较时为 undefined） */
   aheadBehindLatest?: { ahead: number; behind: number };
+  /** 子模块自身的分支列表（fillVersions 填充；总览对称树展示用） */
+  branches?: RefInfo[];
+  /** 子模块自身的标签列表（fillVersions 填充） */
+  tags?: RefInfo[];
 }
 
 /** 单仓库完整快照 */

@@ -1,6 +1,7 @@
 // tests/extension/store.test.ts
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { join } from 'path';
+import { writeFileSync } from 'fs';
 import { tempDir, initRepo, addSubmodule, commitFile, createTag, git } from '../helpers/repos.js';
 import { SnapshotStore, createDebouncer } from '../../src/extension/store.js';
 
@@ -51,5 +52,23 @@ describe('SnapshotStore', () => {
     store.setRepos([deva]);
     await store.refreshAll();
     expect(store.get(deva)).toBeTruthy();
+  });
+});
+
+describe('totalUncommitted（状态栏未提交变更总数）', () => {
+  it('父仓库脏 + 漂移子模块 + 脏子模块聚合计数', { timeout: 60000 }, async () => {
+    const root2 = tempDir();
+    // devb: 父仓库脏 + 子模块内部推进（漂移）+ 子模块内未提交文件
+    const devb = initRepo(root2, 'store-devb');
+    addSubmodule(root2, devb, 'softplan2', 3);
+    commitFile(join(root2, 'softplan2-src'), 'adv.txt', 'x\n', 'advance'); // 源推进
+    git(join(devb, 'softplan2'), 'fetch', 'origin');
+    git(join(devb, 'softplan2'), 'checkout', 'origin/main'); // 漂移（子模块 HEAD ≠ 父记录）
+    writeFileSync(join(devb, 'dirty-root.txt'), 'x\n'); // 父仓库脏
+    writeFileSync(join(devb, 'softplan2', 'dirty-sub.txt'), 'x\n'); // 子模块脏
+    const store = new SnapshotStore([devb]);
+    await store.refreshAll();
+    // 父脏 1 + 漂移 1 + 脏子模块 1 = 3
+    expect(store.totalUncommitted()).toBe(3);
   });
 });

@@ -2,7 +2,7 @@
 import * as vscode from 'vscode';
 import type { SnapshotStore } from './store.js';
 
-/** 状态栏：仓库数 / 漂移数 / 操作进度（点击刷新） */
+/** 状态栏：仓库数 / 未提交变更总数 / 操作进度（点击刷新） */
 export class StatusBar {
   private item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
 
@@ -23,12 +23,9 @@ export class StatusBar {
 
   update(): void {
     const repos = this.store.getRepos();
-    let drifted = 0;
-    for (const p of repos) {
-      drifted += this.store.get(p)?.driftedCount ?? 0;
-    }
-    this.item.text = `$(repo) ${repos.length}仓库 $(warning) ${drifted}漂移`;
-    this.item.tooltip = '多仓库子模块管理（点击刷新）';
+    const total = this.store.totalUncommitted();
+    this.item.text = `$(repo) ${repos.length}仓库 $(alert) ${total}`;
+    this.item.tooltip = '未提交变更总数（点击刷新）';
   }
 
   dispose(): void {

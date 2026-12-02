@@ -172,6 +172,26 @@
           "command": "gitManager.batchOp",
           "group": "2-batch@1",
           "when": "view == gitManager.overview && viewItem == repo"
+        },
+        {
+          "command": "gitManager.stageFile",
+          "group": "1_mod@1",
+          "when": "view == gitManager.overview && viewItem == sub-change"
+        },
+        {
+          "command": "gitManager.unstageFile",
+          "group": "1_mod@2",
+          "when": "view == gitManager.overview && viewItem == sub-change"
+        },
+        {
+          "command": "gitManager.discardFile",
+          "group": "1_mod@3",
+          "when": "view == gitManager.overview && viewItem == sub-change"
+        },
+        {
+          "command": "gitManager.commitPointers",
+          "group": "inline@1",
+          "when": "view == gitManager.overview && viewItem == gitlink-change"
         }
       ],
       "commandPalette": [

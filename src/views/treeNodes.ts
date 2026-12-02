@@ -6,6 +6,10 @@ export type TreeNodeKind =
   | 'branch-group' | 'remote-group' | 'branch'
   | 'tag-group' | 'tag'
   | 'sub-group' | 'submodule' | 'submodule-nested'
+  | 'changes-group'
+  | 'sub-branch-group' | 'sub-remote-group' | 'sub-tag-group'
+  | 'sub-change-group' | 'sub-change'
+  | 'gitlink-change'
   | 'pointer-history-root' | 'pointer-history-entry' | 'loading';
 
 export interface TreeNode {
@@ -28,6 +32,20 @@ export interface TreeNode {
   /** 历史条目节点：该节点对应的指针变更（切换到此提交用） */
   history?: PointerChange;
   snapshot?: RepoSnapshot;
+  /** 数字徽标（VSCode TreeItem.badge，黄球数字）：未提交变更数 */
+  badgeCount?: number;
+  badgeTooltip?: string;
+  /** 子模块节点展开后的变更组子节点载荷（Task 4 总览内联变更） */
+  subFullPath?: string;
+  /** gitlink-change 节点：父仓库记录 SHA / 工作区检出 SHA（展示名解析后由 fromDisplay/toDisplay 承载） */
+  fromSha?: string;
+  toSha?: string;
+  fromDisplay?: string;
+  toDisplay?: string;
+  /** 变更文件节点的状态（stageFile/unstageFile/discardFile 直取，绕过描述反查） */
+  changeState?: 'staged' | 'unstaged' | 'untracked';
+  /** 变更文件相对子模块根的路径（rename 时为新路径） */
+  filePath?: string;
 }
 
 export function makeRepoNode(repoPath: string, snap: RepoSnapshot | undefined): TreeNode {
@@ -42,18 +60,26 @@ export function makeRepoNode(repoPath: string, snap: RepoSnapshot | undefined): 
     : snap.head.kind === 'tag' ? snap.head.name
     : snap.head.kind === 'detached' ? `detached ${snap.head.shortSha}`
     : '空仓库';
-  const parts = [refDesc];
-  if (snap.dirty) parts.push('●脏');
-  if (snap.driftedCount > 0) parts.push(`漂移 ${snap.driftedCount}`);
+  // 未提交变更聚合（近似）：父仓库脏计 1 + 每个漂移/脏子模块计 1
+  const badgeCount = (snap.dirty ? 1 : 0) + snap.driftedCount + countDirtySubs(snap.submodules);
   return {
     kind: 'repo',
     label: snap.name,
-    description: parts.join('  '),
-    tooltip: snap.dirty ? `${snap.name} 工作区有未提交改动` : snap.name,
+    description: refDesc,
+    tooltip: badgeCount > 0
+      ? `${snap.name}：${badgeCount} 项未提交变更（父仓库改动 + 漂移/脏子模块）`
+      : snap.name,
     icon: 'repo',
     collapsible: 1,
     repoPath, contextValue: 'repo', snapshot: snap, valid: true,
+    badgeCount: badgeCount > 0 ? badgeCount : undefined,
+    badgeTooltip: '未提交变更',
   };
+}
+
+/** 递归统计脏子模块数（不含漂移；漂移由 driftedCount 承载） */
+function countDirtySubs(subs: SubmoduleState[]): number {
+  return subs.reduce((n, s) => n + (s.dirty ? 1 : 0) + countDirtySubs(s.nested), 0);
 }
 
 export function makeBranchNode(repoPath: string, ref: RefInfo, isCurrent: boolean): TreeNode {
@@ -97,59 +123,66 @@ export function makeSubmoduleNode(
   const kind: TreeNodeKind = depth === 0 ? 'submodule' : 'submodule-nested';
   const ctx = kind === 'submodule' ? 'submodule' : 'submodule-nested';
   let label: string;
-  let tooltip: string;
   if (!sub.initialized) {
+    const tooltip = `${sub.path}：子模块未初始化（父仓库记录 ${sub.recordedSha.slice(0, 7)}）`;
     label = `${sub.path}  ⊘未初始化`;
-    tooltip = `${sub.path}：子模块未初始化（父仓库记录 ${sub.recordedSha.slice(0, 7)}）`;
-  } else {
-    const v = sub.version?.display ?? sub.headSha?.slice(0, 7) ?? '';
-    const isLocked = sub.headSha === sub.recordedSha;
-    // 相对最新分支（origin/HEAD 尖端）的箭头：↓N = 落后最新 N 个提交
-    // 紧凑记法（tooltip 里写全含义）
+    return {
+      kind, label, tooltip,
+      icon: 'circle-slash',
+      collapsible: 1,
+      repoPath,
+      sub, depth,
+      submodulePath: fullPath ?? sub.path,
+      contextValue: ctx,
+    };
+  }
+  const v = sub.version?.display ?? sub.headSha?.slice(0, 7) ?? '';
+  const isLocked = sub.headSha === sub.recordedSha;
+  const stateBadge = sub.conflict ? ' ✗冲突' : '';
+  let tooltip: string;
+  if (isLocked) {
+    label = `${sub.path}  ${v} 🔒${stateBadge}`;
     const abl = sub.aheadBehindLatest;
-    const arrows = abl
-      ? [
-        abl.ahead > 0 ? `↑${abl.ahead}` : '',
-        abl.behind > 0 ? `↓${abl.behind}` : '',
-      ].filter(Boolean).join('')
-      : '';
-    const stateBadge = sub.conflict ? ' ✗冲突' : sub.dirty ? ' ●脏' : '';
-    if (isLocked) {
-      label = `${sub.path}  ${v} 🔒${arrows ? ` ${arrows}` : ''}${stateBadge}`;
-      tooltip = `${sub.path}：与父仓库锁定版本一致`
-        + (abl
-          ? abl.ahead > 0 && abl.behind > 0
-            ? `；领先最新分支 ${abl.ahead} 个提交、落后 ${abl.behind} 个提交`
-            : abl.ahead > 0 ? `；领先最新分支 ${abl.ahead} 个提交`
-            : `；落后最新分支 ${abl.behind} 个提交`
-          : '');
+    if (abl) {
+      const dir = abl.ahead > 0 && abl.behind > 0
+        ? `领先最新分支 ${abl.ahead} 个提交、落后 ${abl.behind} 个提交`
+        : abl.ahead > 0 ? `领先最新分支 ${abl.ahead} 个提交`
+        : `落后最新分支 ${abl.behind} 个提交`;
+      tooltip = `${sub.path}：与父仓库锁定版本一致；${dir}`;
     } else {
-      const lockedV = sub.lockedVersion?.display ?? sub.recordedSha.slice(0, 7);
-      label = `${sub.path}  ${v}${arrows ? ` ${arrows}` : ''}${stateBadge}`;
-      const ab = sub.aheadBehind;
-      const lockDir = ab
-        ? ab.ahead > 0 && ab.behind > 0
-          ? `领先锁定 ${ab.ahead} 个提交、落后锁定 ${ab.behind} 个提交`
-          : ab.ahead > 0 ? `领先锁定 ${ab.ahead} 个提交`
-          : `落后锁定 ${ab.behind} 个提交`
-        : '与锁定提交历史不可比较';
-      tooltip = `${sub.path}：当前检出 ${v}，父仓库锁定 ${lockedV}（右键「锁定子模块到指定版本」可选回锁定版本）${ab ? `；${lockDir}` : ''}`
-        + (abl
-          ? abl.ahead > 0 && abl.behind > 0
-            ? `；领先最新分支 ${abl.ahead} 个提交、落后 ${abl.behind} 个提交`
-            : abl.ahead > 0 ? `；领先最新分支 ${abl.ahead} 个提交`
-            : `；落后最新分支 ${abl.behind} 个提交`
-          : '');
+      tooltip = `${sub.path}：与父仓库锁定版本一致`;
     }
+  } else {
+    // 不一致：`当前：xxx 锁定：xxxx`（无 🔒、无箭头；领先/落后信息放 tooltip）
+    const lockedV = sub.lockedVersion?.display ?? sub.recordedSha.slice(0, 7);
+    label = `${sub.path}  当前：${v}${stateBadge}  锁定：${lockedV}`;
+    const ab = sub.aheadBehind;
+    const lockDir = ab
+      ? ab.ahead > 0 && ab.behind > 0
+        ? `领先锁定 ${ab.ahead} 个提交、落后锁定 ${ab.behind} 个提交`
+        : ab.ahead > 0 ? `领先锁定 ${ab.ahead} 个提交`
+        : `落后锁定 ${ab.behind} 个提交`
+      : '与锁定提交历史不可比较';
+    const abl = sub.aheadBehindLatest;
+    const latestDir = abl && (abl.ahead > 0 || abl.behind > 0)
+      ? abl.ahead > 0 && abl.behind > 0
+        ? `；领先最新分支 ${abl.ahead} 个提交、落后 ${abl.behind} 个提交`
+        : abl.ahead > 0 ? `；领先最新分支 ${abl.ahead} 个提交`
+        : `；落后最新分支 ${abl.behind} 个提交`
+      : '';
+    tooltip = `当前检出与父仓库锁定不一致。右键「锁定子模块到指定版本」或「切换到该分支/标签」可恢复一致`
+      + `（当前检出 ${v}，父仓库锁定 ${lockedV}；${lockDir}${latestDir}）`;
   }
   return {
     kind, label, tooltip,
-    icon: !sub.initialized ? 'circle-slash' : sub.conflict ? 'error' : sub.headSha !== sub.recordedSha ? 'warning' : 'check',
-    collapsible: 1, // 子模块可展开：嵌套子模块 + 指针历史
+    icon: sub.conflict ? 'error' : sub.headSha !== sub.recordedSha ? 'warning' : 'check',
+    collapsible: 1, // 子模块可展开：嵌套子模块 + 变更组 + 指针历史
     repoPath,
     sub, depth,
     submodulePath: fullPath ?? sub.path,
     contextValue: ctx,
+    badgeCount: sub.dirty && !sub.conflict ? 1 : undefined,
+    badgeTooltip: sub.dirty ? '子模块内有未提交变更' : undefined,
   };
 }
 
@@ -157,6 +190,77 @@ export function makePointerHistoryRoot(repoPath: string, submodulePath: string):
   return {
     kind: 'pointer-history-root', label: '指针历史', icon: 'history',
     collapsible: 1, repoPath, submodulePath, contextValue: 'submodule-history',
+  };
+}
+
+/** 子模块「变更」组节点（Task 4：总览树内联文件级变更） */
+export function makeSubChangeGroup(repoPath: string, subFullPath: string, count: number): TreeNode {
+  return {
+    kind: 'sub-change-group', label: `变更 (${count})`, icon: 'diff',
+    collapsible: 2, repoPath, subFullPath, submodulePath: subFullPath,
+    contextValue: 'sub-change-group',
+  };
+}
+
+/** 子模块内单个变更文件节点（点击 diff，右键暂存/取消暂存/放弃） */
+export function makeSubChangeNode(
+  repoPath: string, subFullPath: string,
+  change: { path: string; state: 'staged' | 'unstaged' | 'untracked'; renameFrom?: string },
+): TreeNode {
+  const stateDesc = change.state === 'staged' ? '已暂存'
+    : change.state === 'untracked' ? '未跟踪' : '已修改';
+  return {
+    kind: 'sub-change',
+    label: change.renameFrom ? `${change.renameFrom} → ${change.path}` : change.path,
+    description: stateDesc,
+    tooltip: `${change.path}（${stateDesc}）：点击打开 diff，右键可暂存 / 取消暂存 / 放弃更改`,
+    icon: change.state === 'staged' ? 'git-staging' : change.state === 'untracked' ? 'new-file' : 'edit',
+    collapsible: 0,
+    repoPath, subFullPath, submodulePath: subFullPath,
+    filePath: change.path,
+    changeState: change.state,
+    contextValue: 'sub-change',
+  };
+}
+
+/** 父仓库/子模块「变更」组节点（对称树：父与子共用同一分组形态） */
+export function makeChangesGroupNode(repoPath: string, count: number, subFullPath?: string): TreeNode {
+  return {
+    kind: 'changes-group',
+    label: `变更 (${count})`,
+    icon: 'diff-multiple',
+    collapsible: 1,
+    repoPath, subFullPath,
+    submodulePath: subFullPath,
+    contextValue: subFullPath ? 'sub-changes-group' : 'changes-group',
+  };
+}
+
+/**
+ * gitlink 变更行节点（父仓库变更组内）：
+ * description = `指针变更 ${fromDisplay} → ${toDisplay}`（解析名，解析失败回退短 SHA）。
+ * 点击打开指针详情，右键提交该指针。
+ */
+export function makeGitlinkChangeNode(
+  repoPath: string,
+  subFullPath: string,
+  info: { path: string; fromSha: string; toSha: string; fromDisplay: string; toDisplay: string },
+): TreeNode {
+  return {
+    kind: 'gitlink-change',
+    label: info.path,
+    description: `指针变更 ${info.fromDisplay} → ${info.toDisplay}`,
+    tooltip: `${info.path}：父仓库记录 ${info.fromDisplay}，工作区检出 ${info.toDisplay}。右键「提交子模块指针」提交该变更`,
+    icon: 'arrow-both',
+    collapsible: 0,
+    repoPath,
+    subFullPath,
+    submodulePath: info.path,
+    fromSha: info.fromSha,
+    toSha: info.toSha,
+    fromDisplay: info.fromDisplay,
+    toDisplay: info.toDisplay,
+    contextValue: 'gitlink-change',
   };
 }
 
@@ -180,6 +284,13 @@ const KIND_CONTEXT: Partial<Record<TreeNodeKind, string>> = {
   tag: 'branch', // 标签与分支共用 checkout 命令
   submodule: 'submodule',
   'submodule-nested': 'submodule-nested',
+  'changes-group': 'changes-group',
+  'sub-branch-group': 'branch-local',
+  'sub-remote-group': 'branch-remote',
+  'sub-tag-group': 'tag-group',
+  'sub-change-group': 'sub-change-group',
+  'sub-change': 'sub-change',
+  'gitlink-change': 'gitlink-change',
   'pointer-history-root': 'submodule-history',
   'pointer-history-entry': 'submodule-history',
 };

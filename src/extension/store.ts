@@ -1,5 +1,5 @@
 // src/extension/store.ts
-import { scanRepo, resolveVersion, execGit } from '../git/index.js';
+import { scanRepo, resolveVersion, execGit, listBranches, listTags } from '../git/index.js';
 import type { RepoSnapshot, SubmoduleState } from '../git/types.js';
 
 /** 防抖器：窗口内多次触发只执行最后一次（§4.3 防抖刷新） */
@@ -16,6 +16,13 @@ async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<voi
   await Promise.all(subs.map(async (s) => {
     if (!s.initialized || !s.headSha) return;
     s.version = await resolveVersion(s.fullPath, s.headSha);
+    // 子模块自身分支/标签（总览对称树用；失败留空不阻断快照）
+    const [sBranches, sTags] = await Promise.all([
+      listBranches(s.fullPath).catch(() => []),
+      listTags(s.fullPath).catch(() => []),
+    ]);
+    s.branches = sBranches;
+    s.tags = sTags;
     if (s.headSha !== s.recordedSha) {
       // 漂移：同时解析锁定 SHA 的版本 + 计算相对锁定点的超前/滞后
       // （锁定 SHA 可能不在子模块已 fetch 的历史里，失败则留空）
@@ -61,6 +68,11 @@ async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<voi
   }));
 }
 
+/** 递归统计脏子模块数 */
+function countDirty(subs: SubmoduleState[]): number {
+  return subs.reduce((n, s) => n + (s.dirty ? 1 : 0) + countDirty(s.nested), 0);
+}
+
 /**
  * 会话级仓库快照缓存。视图层只读此缓存；
  * refreshAll 由激活、命令、防抖文件事件触发。
@@ -84,6 +96,21 @@ export class SnapshotStore {
 
   get(repoPath: string): RepoSnapshot | undefined {
     return this.snapshots.get(repoPath);
+  }
+
+  /**
+   * 全部管理仓库的未提交变更总数：父仓库脏（计 1）+ 漂移子模块数
+   * + 递归统计的脏子模块数（状态栏黄球数字用）。
+   */
+  totalUncommitted(): number {
+    let total = 0;
+    for (const p of this.getRepos()) {
+      const snap = this.get(p);
+      if (!snap?.valid) continue;
+      total += (snap.dirty ? 1 : 0) + snap.driftedCount;
+      total += countDirty(snap.submodules);
+    }
+    return total;
   }
 
   /** 刷新全部仓库；完成后通知监听者 */
