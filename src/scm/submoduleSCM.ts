@@ -2,7 +2,6 @@
 import * as vscode from 'vscode';
 import { getSubmoduleChanges, type SubmoduleChange } from '../git/submoduleChanges.js';
 import { buildGitmgrUriString } from './diffUri.js';
-import { GITMGR_SCHEME } from './diffContent.js';
 
 export class SubmoduleSCM {
   readonly sc: vscode.SourceControl;
@@ -70,6 +69,3 @@ export class SubmoduleSCM {
     this.sc.dispose();
   }
 }
-
-// re-export 便于命令侧引用 scheme 常量
-export { GITMGR_SCHEME };
