@@ -31,26 +31,32 @@ export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Git Manager');
   // 输出通道记录每次 git 命令（§13 日志；验收 16）
   setGitLogger((line) => output.appendLine(line));
-  const scmManager = new ScmManager(store, output);
-  context.subscriptions.push({ dispose: () => scmManager.disposeAll() });
+  // scmMode 回退开关（Task 6）：builtin=不创建本插件 SourceControl（变更视图交还原生）
+  const scmMode = cfg.get<string>('scmMode', 'extension');
+  const scmManager = scmMode === 'extension' ? new ScmManager(store, output) : undefined;
+  if (scmManager) {
+    context.subscriptions.push({ dispose: () => scmManager.disposeAll() });
+  }
   registerCommands(context, store, provider, statusBar, scmManager);
   registerDiffContentProvider(context);
-  store.onChange(() => {
-    void scmManager.syncAll();
-    // 内置 Git 扩展重复注册检测（§5.4，快照就绪后提示一次）
-    const subPaths: string[] = [];
-    for (const p of store.getRepos()) {
-      const snap = store.get(p);
-      for (const sub of snap?.submodules ?? []) {
-        if (sub.initialized) subPaths.push(sub.fullPath);
-        for (const nested of sub.nested) {
-          if (nested.initialized) subPaths.push(nested.fullPath);
+  if (scmManager) {
+    store.onChange(() => {
+      void scmManager.syncAll();
+      // 内置 Git 扩展重复注册检测（§5.4，快照就绪后提示一次）
+      const subPaths: string[] = [];
+      for (const p of store.getRepos()) {
+        const snap = store.get(p);
+        for (const sub of snap?.submodules ?? []) {
+          if (sub.initialized) subPaths.push(sub.fullPath);
+          for (const nested of sub.nested) {
+            if (nested.initialized) subPaths.push(nested.fullPath);
+          }
         }
       }
-    }
-    if (subPaths.length) scmManager.detectBuiltinDuplication(subPaths);
-  });
-  void scmManager.syncAll();
+      if (subPaths.length) scmManager.detectBuiltinDuplication(subPaths);
+    });
+    void scmManager.syncAll();
+  }
 
   const watchers = registerWatchers(context, store, cfg.get('debounceMs') ?? 800);
 
@@ -69,13 +75,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('gitManager.showGraph', () => void graphView.show()),
   );
 
-  // 仓库列表变更（addRepo/scanWorkspace 修改配置）后重建 watcher
+  // 仓库列表变更（addRepo/scanWorkspace 修改配置）后重建 watcher；
+  // scmMode 切换提示重启（SourceControl 注册不可热重建）
   const cfgListener = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('git-manager.repoPaths')) {
       const paths: string[] = vscode.workspace.getConfiguration('git-manager').get('repoPaths') ?? [];
       store.setRepos(paths);
       watchers.rebuild();
       void store.refreshAll();
+    }
+    if (e.affectsConfiguration('git-manager.scmMode')) {
+      void vscode.window.showInformationMessage('SCM 模式已变更，重新加载窗口后生效');
     }
   });
 

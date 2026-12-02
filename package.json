@@ -321,6 +321,12 @@
           "default": 1,
           "enum": [0, 1, 2],
           "description": "子模块 SCM 视图创建深度（0=关闭 1=仅一级 2=含二级）"
+        },
+        "git-manager.scmMode": {
+          "type": "string",
+          "enum": ["extension", "builtin"],
+          "default": "extension",
+          "description": "SCM 模式：extension=本插件管理全部变更视图；builtin=变更视图回退到原生 Git 扩展（本插件仅保留总览）"
         }
       }
     }
