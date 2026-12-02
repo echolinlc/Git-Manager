@@ -41,7 +41,7 @@ export async function resolveVersion(
       const distance = Number(m[2]);
       return {
         ...base, kind: 'tag-ancestor', nearestTag, distance,
-        display: `${nearestTag} +${distance} (${shortSha})`,
+        display: `${nearestTag}+${distance} (${shortSha})`,
       };
     }
   }

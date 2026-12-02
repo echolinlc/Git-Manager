@@ -65,6 +65,8 @@ export interface SubmoduleState {
   lockedVersion?: VersionInfo;
   /** 相对父仓库锁定 SHA 的超前/滞后提交数（initialized 且有漂移时填充；无法比较时为 undefined） */
   aheadBehind?: { ahead: number; behind: number };
+  /** 相对最新分支（origin/HEAD 指向分支尖端）的超前/滞后提交数（无法确定或不可比较时为 undefined） */
+  aheadBehindLatest?: { ahead: number; behind: number };
 }
 
 /** 单仓库完整快照 */

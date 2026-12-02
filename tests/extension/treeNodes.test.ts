@@ -25,58 +25,74 @@ describe('nodeContext（用于 menus 的 viewItem 匹配）', () => {
 });
 
 describe('nodeLabel / nodeTooltip（子模块版本展示）', () => {
-  it('子模块节点：路径 + 当前版本 + 锁定版本 + 超前/滞后徽标', () => {
+  it('与锁定一致：显示版本 + 🔒（箭头可选附加）', () => {
     const sub = fakeSub({
-      version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.2 +5 (bbbbbbb)', kind: 'tag-ancestor', nearestTag: 'v1.8.2', distance: 5 },
-      lockedVersion: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.8.0 (aaaaaaa)', kind: 'tag', tags: ['v1.8.0'] },
-      headSha: 'b'.repeat(40),
-      aheadBehind: { ahead: 2, behind: 0 },
+      version: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.0.0 (aaaaaaa)', kind: 'tag', tags: ['v1.0.0'] },
     });
     const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toBe('softplan  当前: v1.8.2 +5 (bbbbbbb) · 锁定: v1.8.0 (aaaaaaa)  ⚠超前2');
-    expect(nodeTooltip(node)).toContain('超前 2 个提交');
-    expect(nodeTooltip(node)).toContain('锁定');
+    expect(nodeLabel(node)).toBe('softplan  v1.0.0 (aaaaaaa) 🔒');
+    expect(nodeTooltip(node)).toContain('与父仓库锁定版本一致');
+    expect(nodeLabel(node)).not.toContain('↑领先');
+    expect(nodeLabel(node)).not.toContain('↓落后');
   });
 
-  it('漂移且仅有滞后：显示滞后徽标', () => {
+  it('与锁定一致且领先最新分支：🔒 后附加 ↑N', () => {
+    const sub = fakeSub({
+      version: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.0.0+2 (aaaaaaa)', kind: 'tag-ancestor', nearestTag: 'v1.0.0', distance: 2 },
+      aheadBehindLatest: { ahead: 2, behind: 0 },
+    });
+    const node = makeSubmoduleNode(sub, 1);
+    expect(nodeLabel(node)).toBe('softplan  v1.0.0+2 (aaaaaaa) 🔒 ↑2');
+    expect(nodeTooltip(node)).toContain('领先最新分支 2 个提交');
+  });
+
+  it('漂移（与锁定不一致）：只显示当前版本 + 箭头，无锁', () => {
+    const sub = fakeSub({
+      version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.2+2 (bbbbbbb)', kind: 'tag-ancestor', nearestTag: 'v1.8.2', distance: 2 },
+      lockedVersion: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.8.0 (aaaaaaa)', kind: 'tag', tags: ['v1.8.0'] },
+      headSha: 'b'.repeat(40),
+      aheadBehindLatest: { ahead: 2, behind: 3 },
+    });
+    const node = makeSubmoduleNode(sub, 1);
+    expect(nodeLabel(node)).toBe('softplan  v1.8.2+2 (bbbbbbb) ↑2↓3');
+    expect(nodeLabel(node)).not.toContain('🔒');
+    expect(nodeTooltip(node)).toContain('锁定');
+    expect(nodeTooltip(node)).toContain('父仓库锁定');
+    expect(nodeTooltip(node)).toContain('落后 3 个提交');
+  });
+
+  it('漂移且仅有滞后最新分支：显示 ↓M', () => {
     const sub = fakeSub({
       version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.0 (bbbbbbb)', kind: 'tag', tags: ['v1.8.0'] },
       headSha: 'b'.repeat(40),
-      aheadBehind: { ahead: 0, behind: 3 },
+      aheadBehindLatest: { ahead: 0, behind: 3 },
     });
     const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toContain('⚠滞后3');
-    expect(nodeLabel(node)).not.toContain('超前');
+    expect(nodeLabel(node)).toContain('↓3');
+    expect(nodeLabel(node)).not.toContain('↑领先');
+    expect(nodeLabel(node)).not.toContain('🔒');
+    expect(nodeTooltip(node)).toContain('落后最新分支 3 个提交');
   });
 
-  it('漂移且双向：显示超前+滞后组合徽标', () => {
-    const sub = fakeSub({
-      headSha: 'b'.repeat(40),
-      aheadBehind: { ahead: 1, behind: 2 },
-    });
-    const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toContain('⚠超前1滞后2');
-  });
-
-  it('漂移但无法比较历史（diverged）：仅显示 ⚠漂移', () => {
+  it('无法计算箭头（历史不可比）：只显示版本，无锁无箭头', () => {
     const sub = fakeSub({
       version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.2 (bbbbbbb)', kind: 'tag', tags: ['v1.8.2'] },
       headSha: 'b'.repeat(40),
     });
     const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toContain('⚠漂移');
-    expect(nodeLabel(node)).toContain('锁定:');
-    expect(nodeTooltip(node)).toContain('不可比较');
+    expect(nodeLabel(node)).toBe('softplan  v1.8.2 (bbbbbbb)');
+    expect(nodeTooltip(node)).toContain('父仓库锁定');
   });
 
-  it('干净子模块显示与锁定一致徽标', () => {
+  it('脏子模块徽标附加在版本之后', () => {
     const sub = fakeSub({
-      version: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', display: 'v1.9.0 (aaaaaaa)', kind: 'tag', tags: ['v1.9.0'] },
+      version: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', display: 'v1.8.2 (bbbbbbb)', kind: 'tag', tags: ['v1.8.2'] },
+      headSha: 'b'.repeat(40),
+      dirty: true,
     });
     const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toContain('✓与锁定一致');
-    expect(nodeLabel(node)).not.toContain('漂移');
-    expect(nodeLabel(node)).not.toContain('超前');
+    expect(nodeLabel(node)).toContain('●脏');
+    expect(nodeLabel(node)).not.toContain('🔒');
   });
 
   it('未初始化子模块标注', () => {
@@ -91,7 +107,7 @@ describe('nodeLabel / nodeTooltip（子模块版本展示）', () => {
       nested: [fakeSub({ path: 'lib', fullPath: 'C:/r/deva/softplan/lib' })],
     });
     const node = makeSubmoduleNode(sub, 1);
-    expect(nodeLabel(node)).toBe('softplan  v0.9.0 (aaaaaaa)  ✓与锁定一致');
+    expect(nodeLabel(node)).toBe('softplan  v0.9.0 (aaaaaaa) 🔒');
   });
 });
 
@@ -103,6 +119,13 @@ describe('仓库节点聚合', () => {
     expect(nodeLabel(node)).toContain('main');
     expect(nodeLabel(node)).toContain('漂移 2');
     expect(nodeTooltip(node)).toContain('工作区有未提交改动');
+  });
+
+  it('HEAD 在标签上时显示标签名本身（无 TAG 前缀）', () => {
+    const snap = { name: 'deva', valid: true, head: { kind: 'tag', name: 'v2.3.1', sha: 'x', shortSha: 'x' }, driftedCount: 0, dirty: false } as unknown as RepoSnapshot;
+    const node = makeRepoNode('C:/r/deva', snap);
+    expect(nodeLabel(node)).toContain('v2.3.1');
+    expect(nodeLabel(node)).not.toContain('TAG');
   });
 });
 

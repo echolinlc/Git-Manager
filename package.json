@@ -67,6 +67,10 @@
         "title": "批量子模块操作"
       },
       {
+        "command": "gitManager.batchOpAll",
+        "title": "批量子模块操作（全部仓库）"
+      },
+      {
         "command": "gitManager.commitPointers",
         "title": "提交子模块指针"
       },
@@ -120,6 +124,11 @@
         {
           "command": "gitManager.scanWorkspace",
           "group": "navigation",
+          "when": "view == gitManager.overview"
+        },
+        {
+          "command": "gitManager.batchOpAll",
+          "group": "2-batch@1",
           "when": "view == gitManager.overview"
         }
       ],

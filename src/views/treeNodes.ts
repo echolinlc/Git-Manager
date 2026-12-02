@@ -39,7 +39,7 @@ export function makeRepoNode(repoPath: string, snap: RepoSnapshot | undefined): 
     };
   }
   const refDesc = snap.head.kind === 'branch' ? snap.head.name
-    : snap.head.kind === 'tag' ? `TAG ${snap.head.name}`
+    : snap.head.kind === 'tag' ? snap.head.name
     : snap.head.kind === 'detached' ? `detached ${snap.head.shortSha}`
     : '空仓库';
   const parts = [refDesc];
@@ -103,29 +103,43 @@ export function makeSubmoduleNode(
     tooltip = `${sub.path}：子模块未初始化（父仓库记录 ${sub.recordedSha.slice(0, 7)}）`;
   } else {
     const v = sub.version?.display ?? sub.headSha?.slice(0, 7) ?? '';
-    const drifted = sub.headSha !== sub.recordedSha;
-    if (!drifted) {
-      label = `${sub.path}  ${v}  ✓与锁定一致${sub.conflict ? ' ✗冲突' : sub.dirty ? ' ●脏' : ''}`;
-      tooltip = `${sub.path}：与锁定版本一致`;
+    const isLocked = sub.headSha === sub.recordedSha;
+    // 相对最新分支（origin/HEAD 尖端）的箭头：↓N = 落后最新 N 个提交
+    // 紧凑记法（tooltip 里写全含义）
+    const abl = sub.aheadBehindLatest;
+    const arrows = abl
+      ? [
+        abl.ahead > 0 ? `↑${abl.ahead}` : '',
+        abl.behind > 0 ? `↓${abl.behind}` : '',
+      ].filter(Boolean).join('')
+      : '';
+    const stateBadge = sub.conflict ? ' ✗冲突' : sub.dirty ? ' ●脏' : '';
+    if (isLocked) {
+      label = `${sub.path}  ${v} 🔒${arrows ? ` ${arrows}` : ''}${stateBadge}`;
+      tooltip = `${sub.path}：与父仓库锁定版本一致`
+        + (abl
+          ? abl.ahead > 0 && abl.behind > 0
+            ? `；领先最新分支 ${abl.ahead} 个提交、落后 ${abl.behind} 个提交`
+            : abl.ahead > 0 ? `；领先最新分支 ${abl.ahead} 个提交`
+            : `；落后最新分支 ${abl.behind} 个提交`
+          : '');
     } else {
       const lockedV = sub.lockedVersion?.display ?? sub.recordedSha.slice(0, 7);
-      const curV = sub.version?.display
-        ?? (sub.headSha ? sub.headSha.slice(0, 7) : '');
+      label = `${sub.path}  ${v}${arrows ? ` ${arrows}` : ''}${stateBadge}`;
       const ab = sub.aheadBehind;
-      const dirBadge = ab
-        ? ab.ahead > 0 && ab.behind > 0 ? `⚠超前${ab.ahead}滞后${ab.behind}`
-          : ab.ahead > 0 ? `⚠超前${ab.ahead}` : `⚠滞后${ab.behind}`
-        : '⚠漂移';
-      label = `${sub.path}  当前: ${curV} · 锁定: ${lockedV}  ${dirBadge}`
-        + `${sub.conflict ? ' ✗冲突' : sub.dirty ? ' ●脏' : ''}`;
-      const dirText = ab
+      const lockDir = ab
         ? ab.ahead > 0 && ab.behind > 0
-          ? `当前超前 ${ab.ahead} 个提交、滞后 ${ab.behind} 个提交（需同步回锁定版本）`
-          : ab.ahead > 0
-            ? `当前超前 ${ab.ahead} 个提交（需同步回锁定版本）`
-            : `当前滞后 ${ab.behind} 个提交（需同步回锁定版本）`
-        : '与锁定提交历史不可比较（需同步到锁定版本）';
-      tooltip = `${sub.path}：当前 ${curV}，锁定 ${lockedV}；${dirText}`;
+          ? `领先锁定 ${ab.ahead} 个提交、落后锁定 ${ab.behind} 个提交`
+          : ab.ahead > 0 ? `领先锁定 ${ab.ahead} 个提交`
+          : `落后锁定 ${ab.behind} 个提交`
+        : '与锁定提交历史不可比较';
+      tooltip = `${sub.path}：当前检出 ${v}，父仓库锁定 ${lockedV}（右键「锁定子模块到指定版本」可选回锁定版本）${ab ? `；${lockDir}` : ''}`
+        + (abl
+          ? abl.ahead > 0 && abl.behind > 0
+            ? `；领先最新分支 ${abl.ahead} 个提交、落后 ${abl.behind} 个提交`
+            : abl.ahead > 0 ? `；领先最新分支 ${abl.ahead} 个提交`
+            : `；落后最新分支 ${abl.behind} 个提交`
+          : '');
     }
   }
   return {

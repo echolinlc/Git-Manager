@@ -30,6 +30,33 @@ async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<voi
         if (ahead > 0 || behind > 0) s.aheadBehind = { ahead, behind };
       }
     }
+    // 相对最新（origin/HEAD 指向的远程跟踪分支尖端）的超前/滞后
+    // 取不到 origin/HEAD 时回退本地默认分支（main/master 任一存在者）
+    const sym = await execGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
+      cwd: s.fullPath, allowNonZero: true,
+    });
+    let tipRef = sym.exitCode === 0 ? sym.stdout.trim() : '';
+    if (!tipRef) {
+      const heads = await execGit(
+        ['for-each-ref', '--format=%(refname:short)', 'refs/heads/main', 'refs/heads/master'],
+        { cwd: s.fullPath, allowNonZero: true },
+      );
+      tipRef = heads.stdout.trim().split('\n')[0]?.trim() ?? '';
+    }
+    if (tipRef) {
+      const tipSha = await execGit(['rev-parse', tipRef], { cwd: s.fullPath, allowNonZero: true });
+      if (tipSha.exitCode === 0) {
+        const ab2 = await execGit(
+          ['rev-list', '--left-right', '--count', `${s.headSha}...${tipSha.stdout.trim()}`],
+          { cwd: s.fullPath, allowNonZero: true },
+        );
+        if (ab2.exitCode === 0) {
+          // left=headSha 独有（领先最新） tab right=tipSha 独有（落后最新）
+          const [behind, ahead] = ab2.stdout.trim().split(/\s+/).map(Number);
+          if (ahead > 0 || behind > 0) s.aheadBehindLatest = { ahead, behind };
+        }
+      }
+    }
     await fillVersions(s.fullPath, s.nested);
   }));
 }

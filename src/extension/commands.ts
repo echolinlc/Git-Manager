@@ -72,7 +72,7 @@ export function registerCommands(
 
   reg('gitManager.checkoutRef', async (node: TreeNode) => {
     if (!node.repoPath || !node.ref) return;
-    await runSwitchFlow(node.repoPath, node.ref.name, store, statusBar);
+    await runSwitchFlow(node.repoPath, node.ref.name, store, statusBar, scmManager);
   });
 
   reg('gitManager.switchToCommit', async (node: TreeNode) => {
@@ -80,7 +80,7 @@ export function registerCommands(
     if (!node.repoPath) return;
     const sha = node.history?.commit.sha;
     if (!sha) return;
-    await runSwitchFlow(node.repoPath, sha, store, statusBar);
+    await runSwitchFlow(node.repoPath, sha, store, statusBar, scmManager);
   });
 
   reg('gitManager.updateSubmodulesLatest', async (node: TreeNode) => {
@@ -171,6 +171,11 @@ export function registerCommands(
       ? [...new Set(nodes.map((n) => n.repoPath).filter((p): p is string => !!p))]
       : store.getRepos();
     await showBatchFlow(repoPaths, store, statusBar);
+  });
+
+  // 顶层批量入口（视图标题栏 + 命令面板）：范围为全部管理仓库
+  reg('gitManager.batchOpAll', async () => {
+    await showBatchFlow(store.getRepos(), store, statusBar);
   });
 
   reg('gitManager.showPointerHistory', async (node: TreeNode) => {
@@ -277,10 +282,10 @@ export function registerCommands(
 
 /**
  * 确认框中单个子模块目标的描述行（§9.1 提示链路）：
- * `softplan: v1.8.2+2 (d4e5f6a) → v1.8.0 (b8c9d0e)  [回退2]`
- * fromSha/toSha 均在子模块工作目录内做五级解析；方向由
- * `git rev-list --left-right --count fromSha...toSha` 计算
- * （left=当前独有=回退跨度，right=目标独有=前进跨度）。
+ *   softplan    从 v1.8.2+2 (d4e5f6a)
+ *               到 v1.8.0 (b8c9d0e) — "目标提交主题" (2026-11-20)
+ * fromSha/toSha 均在子模块工作目录内做五级解析；
+ * 目标提交的主题与日期取自子模块内 `git log -1 <toSha>`（取不到则省略）。
  */
 /** 目标提交的主题与日期（供确认框说明"切换到哪个提交"） */
 async function describeTargetCommit(
@@ -330,6 +335,7 @@ export async function runSwitchFlow(
   targetRef: string,
   store: SnapshotStore,
   statusBar: StatusBar,
+  scmManager?: ScmManager,
 ): Promise<void> {
   const plan = await planSwitch(repoPath, targetRef);
   if (plan.risks.some((r) => r.kind === 'missing-ref')) {
@@ -391,6 +397,8 @@ export async function runSwitchFlow(
     });
   }
   await store.refreshAll();
+  // 切换后立即同步 SCM 子模块视图（反映切换后状态）
+  await scmManager?.syncAll().catch(() => undefined);
 }
 
 /** 构造 rollbackRepo 命令所需的仓库节点（命令面板触发时无节点入参） */

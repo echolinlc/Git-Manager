@@ -64,7 +64,7 @@ describe('resolveVersion（真实仓库，五级优先级）', () => {
     expect(v.kind).toBe('tag-ancestor');
     expect(v.nearestTag).toBe('v2.0.0');
     expect(v.distance).toBe(3);
-    expect(v.display).toBe(`v2.0.0 +3 (${sha.slice(0, 7)})`);
+    expect(v.display).toBe(`v2.0.0+3 (${sha.slice(0, 7)})`);
   });
 
   it('L4: 仅能定位包含分支 → "某分支之后"', async () => {

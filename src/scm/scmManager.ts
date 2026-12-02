@@ -16,10 +16,12 @@ export class ScmManager {
     const cfg = vscode.workspace.getConfiguration('git-manager');
     const depth = cfg.get<number>('scmDepth', 1);
     const wanted = new Map<string, { repoPath: string; subPath: string; fullPath: string }>();
+    let validCount = 0;
     if (depth >= 1) {
       for (const repoPath of this.store.getRepos()) {
         const snap = this.store.get(repoPath);
         if (!snap?.valid) continue;
+        validCount++;
         for (const sub of snap.submodules) {
           if (sub.initialized) {
             wanted.set(sub.fullPath, { repoPath, subPath: sub.path, fullPath: sub.fullPath });
@@ -42,11 +44,13 @@ export class ScmManager {
       }
     }
     // 创建新的
+    let created = 0;
     for (const [key, w] of wanted) {
       if (!this.scms.has(key)) {
         try {
           const scm = new SubmoduleSCM(w.repoPath, w.subPath, w.fullPath);
           this.scms.set(key, scm);
+          created++;
         } catch (err) {
           this.output.appendLine(`[scm] 创建失败 ${key}: ${String(err)}`);
           continue;
@@ -58,6 +62,11 @@ export class ScmManager {
         this.output.appendLine(`[scm] 刷新失败 ${key}: ${String(err)}`);
       }
     }
+    // 诊断行：每次同步输出规模，便于 F5 排查 SCM 视图为何为空
+    this.output.appendLine(
+      `[scm] syncAll: ${this.store.getRepos().length} 仓库扫描, 有效快照 ${validCount}, `
+      + `目标 SCM ${wanted.size}（新建 ${created}）, 当前共 ${this.scms.size}（depth=${depth}）`,
+    );
   }
 
   /** 按子模块根路径查询（命令回调定位用） */
