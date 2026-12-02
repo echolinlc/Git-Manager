@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { basename } from 'path';
 import {
   planSwitch, executeSwitch, updateSubmodulesLatest, commitPointerChanges,
-  rollbackToPoint, execGit, resolveVersion,
+  rollbackToPoint, execGit, resolveVersion, scanSubmodules,
 } from '../git/index.js';
 import { openSubmoduleDiff } from '../scm/diffContent.js';
 import { showGitlinkDetail } from '../scm/gitlinkDetail.js';
@@ -12,6 +12,7 @@ import {
   planBatch, collectVersionCandidates, executeBatchPlan, scanDirForRepos,
   opKindLabel, isVersionOp, isRecursiveOp,
 } from '../orchestrator/index.js';
+import type { LayerTarget } from '../orchestrator/index.js';
 import type { RollbackPoint, SwitchSubTarget, VersionInfo } from '../git/types.js';
 import type { SnapshotStore } from './store.js';
 import type { StatusBar } from './statusBar.js';
@@ -158,8 +159,18 @@ export function registerCommands(
     await store.refreshAll();
   });
 
-  reg('gitManager.batchOp', async (node: TreeNode) => {
-    await showBatchFlow(node, store, statusBar);
+  reg('gitManager.batchOp', async (...args: unknown[]) => {
+    // 视图多选：VSCode 传（右键节点, 选中节点数组）；单选只传节点本身。
+    // 多选状态由 TreeView canSelectMany 自动附在命令参数上，无需传 treeView 引用。
+    const last = args[args.length - 1];
+    const raw = Array.isArray(last) ? last : args;
+    const nodes = raw.filter(
+      (a): a is TreeNode => typeof a === 'object' && a !== null && 'repoPath' in (a as object),
+    );
+    const repoPaths = nodes.length
+      ? [...new Set(nodes.map((n) => n.repoPath).filter((p): p is string => !!p))]
+      : store.getRepos();
+    await showBatchFlow(repoPaths, store, statusBar);
   });
 
   reg('gitManager.showPointerHistory', async (node: TreeNode) => {
@@ -372,14 +383,14 @@ function makeRepoNodeForCommand(store: SnapshotStore, repoPath: string): TreeNod
 
 /**
  * 批量操作流程：选子模块 → 选操作 → 选版本 → 确认 → 执行 → 汇总（§8.3 六步）。
- * 首版简化：仓库范围为当前管理的全部仓库（多选仓库的多选状态传递后续迭代）。
+ * repoPaths 来自视图多选状态（TreeView 多选时命令参数携带选中仓库节点），
+ * 无多选时为全部管理仓库。
  */
 async function showBatchFlow(
-  _node: TreeNode,
+  repoPaths: string[],
   store: SnapshotStore,
   statusBar: StatusBar,
 ): Promise<void> {
-  const repoPaths = store.getRepos(); // 首版简化：全仓库；多选仓库后续由视图层多选状态传入
   if (!repoPaths.length) {
     void vscode.window.showInformationMessage('尚未添加任何仓库');
     return;
@@ -408,24 +419,66 @@ async function showBatchFlow(
   let spec: Parameters<typeof planBatch>[3] = {};
   if (isVersionOp(op)) {
     const cands = await collectVersionCandidates(repoPaths, '');
-    const picked = await vscode.window.showQuickPick(
-      cands.map((c) => ({
-        label: c.name,
-        description: c.availableInAll ? '' : `⚠ 缺少: ${c.missingIn.join(',')}`,
-        detail: c.kind,
-      })),
-      { placeHolder: isRecursiveOp(op) ? '选择各层目标（首版：各层同名版本）' : '选择目标版本' },
-    );
+    const picked = await pickVersion(cands);
     if (!picked) return;
-    spec = isRecursiveOp(op)
-      ? { layerTargets: [{ path: subPath, target: picked.label, targetKind: picked.detail === 'tag' ? 'tag' : 'branch' }] }
-      : { target: picked.label, targetKind: picked.detail === 'tag' ? 'tag' : 'branch' };
+    if (isRecursiveOp(op)) {
+      // 递归：首层已选，逐层 QuickPick 选择嵌套子模块与各自目标（§8.1 递归语义）
+      const layerTargets: LayerTarget[] = [{
+        path: subPath, target: picked.name, targetKind: picked.kind,
+      }];
+      // 逐层选择循环：以第一个仓库的子模块树为参考
+      //（各仓库嵌套结构一致是使用前提；缺失的仓库执行时按计划跳过/标注风险）
+      let currentPrefix = subPath;
+      let subs = (await scanSubmodules(repoPaths[0])).find((s) => s.path === subPath);
+      let level = 1;
+      while (subs && subs.nested.length > 0) {
+        let chosen: (typeof subs.nested)[number];
+        if (subs.nested.length === 1) {
+          chosen = subs.nested[0];
+        } else {
+          // 同层多个嵌套子模块：让用户选择要操作的那一个
+          const choice = await vscode.window.showQuickPick(
+            subs.nested.map((n) => ({ label: n.path, n })),
+            { placeHolder: `第 ${level + 1} 层有 ${subs.nested.length} 个子模块，选择要操作的` },
+          );
+          if (!choice) return;
+          chosen = choice.n;
+        }
+        const nestedPath = `${currentPrefix}/${chosen.path}`;
+        if (!chosen.initialized || !chosen.fullPath) {
+          void vscode.window.showInformationMessage(`子模块 ${nestedPath} 未初始化，无法继续逐层选择`);
+          return;
+        }
+        type NestedChoice = { label: string; refKind?: 'branch'; name?: string };
+        const nestedPicked = await vscode.window.showQuickPick<NestedChoice>(
+          [
+            { label: '各自远程分支最新', refKind: 'branch', name: await guessTrackingBranch(chosen.fullPath) },
+            { label: '手动输入版本…' },
+          ],
+          { placeHolder: `选择 ${nestedPath} 的目标` },
+        );
+        if (!nestedPicked) return;
+        if (nestedPicked.refKind !== 'branch' || !nestedPicked.name) {
+          const manual = await vscode.window.showInputBox({ placeHolder: `${nestedPath} 的标签/分支/SHA` });
+          if (!manual) return;
+          layerTargets.push({ path: nestedPath, target: manual, targetKind: 'sha' });
+        } else {
+          layerTargets.push({ path: nestedPath, target: nestedPicked.name, targetKind: 'branch' });
+        }
+        currentPrefix = nestedPath;
+        subs = chosen;
+        level++;
+      }
+      spec = { layerTargets };
+    } else {
+      spec = { target: picked.name, targetKind: picked.kind };
+    }
   }
   // 4. 计划 + 聚合确认
   const plan = await planBatch(repoPaths, subPath, op, spec);
-  const detailLines = plan.repos.map((r) =>
+  const detailLines = [`仓库: ${repoPaths.length} 个`, ...plan.repos.map((r) =>
     r.status === 'ok' ? `✓ ${r.repoName}: ${opKindLabel(op)}` : `⊘ ${r.repoName}: ${r.skipReason}`,
-  );
+  )];
   const picked2 = await vscode.window.showWarningMessage(
     `批量: ${opKindLabel(op)} ${subPath}（${plan.execCount} 执行 / ${plan.skipCount} 跳过）`,
     { modal: true, detail: detailLines.join('\n') }, '执行',
@@ -465,6 +518,31 @@ async function showBatchFlow(
     }
   }
   await store.refreshAll();
+}
+
+/** 版本候选 QuickPick（单层与递归首层共用）：交集优先，并集标注缺失仓库 */
+type VersionPickItem = { label: string; description: string; detail: string; refKind: 'tag' | 'branch' | 'sha' };
+async function pickVersion(
+  cands: { name: string; kind: 'tag' | 'branch' | 'sha'; availableInAll: boolean; missingIn: string[] }[],
+): Promise<{ name: string; kind: 'tag' | 'branch' | 'sha' } | undefined> {
+  const picked = await vscode.window.showQuickPick<VersionPickItem>(
+    cands.map((c) => ({
+      label: c.name,
+      description: c.availableInAll ? '' : `⚠ 缺少: ${c.missingIn.join(',')}`,
+      detail: c.kind,
+      refKind: c.kind,
+    })),
+    { placeHolder: '选择目标版本' },
+  );
+  return picked ? { name: picked.label, kind: picked.refKind } : undefined;
+}
+
+/** 读子模块 origin/HEAD 猜测跟踪分支（无法确定时回退 main） */
+async function guessTrackingBranch(subFullPath: string): Promise<string> {
+  const r = await execGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
+    cwd: subFullPath, allowNonZero: true,
+  });
+  return r.exitCode === 0 ? r.stdout.trim().replace('origin/', '') : 'main';
 }
 
 function showResult(msg: string): void {
