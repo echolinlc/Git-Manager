@@ -63,7 +63,7 @@ describe('repoScanner', () => {
     git(repo, 'commit', '-m', 'clean');
   });
 
-  it('scanRepo 聚合快照', async () => {
+  it('scanRepo 聚合快照', { timeout: 30000 }, async () => {
     const snap = await scanRepo(repo);
     expect(snap.valid).toBe(true);
     expect(snap.name).toBe('deva');

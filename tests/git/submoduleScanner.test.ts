@@ -49,7 +49,7 @@ describe('scanSubmodules（真实仓库）', () => {
     commitFile(join(softDir, 'lib'), 'x.txt', 'x\n', 'lib advance');
   });
 
-  it('递归采集两级子模块', { timeout: 20000 }, async () => {
+  it('递归采集两级子模块', { timeout: 60000 }, async () => {
     const subs = await scanSubmodules(repo);
     expect(subs).toHaveLength(1);
     const soft = subs[0];

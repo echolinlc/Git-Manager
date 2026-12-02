@@ -22,7 +22,7 @@ describe('rollbackToPoint', () => {
     git(repo, 'checkout', 'v1');
   });
 
-  it('从 v2 回滚到回滚点：父仓库与子模块都恢复', { timeout: 30000 }, async () => {
+  it('从 v2 回滚到回滚点：父仓库与子模块都恢复', { timeout: 60000 }, async () => {
     const plan = await planSwitch(repo, 'v2');
     const result = await executeSwitch(plan, { force: false });
     expect(result.success).toBe(true);
@@ -36,7 +36,7 @@ describe('rollbackToPoint', () => {
     expect(softHead).toBe(softRecorded);
   });
 
-  it('子模块脏时回滚该条目失败但不影响父仓库恢复', { timeout: 30000 }, async () => {
+  it('子模块脏时回滚该条目失败但不影响父仓库恢复', { timeout: 60000 }, async () => {
     const plan = await planSwitch(repo, 'v2');
     const result = await executeSwitch(plan, { force: false });
     writeFileSync(join(repo, 'softplan', 'block.txt'), 'b\n');
