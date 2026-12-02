@@ -109,6 +109,11 @@
         "title": "查看子模块指针详情"
       },
       {
+        "command": "gitManager.showGraph",
+        "title": "提交历史图",
+        "icon": "$(graph)"
+      },
+      {
         "command": "gitManager.commitRepo",
         "title": "提交仓库变更（全部）",
         "icon": "$(check-all)"
@@ -138,6 +143,11 @@
         {
           "command": "gitManager.batchOpAll",
           "group": "2-batch@1",
+          "when": "view == gitManager.overview"
+        },
+        {
+          "command": "gitManager.showGraph",
+          "group": "navigation",
           "when": "view == gitManager.overview"
         }
       ],
