@@ -41,17 +41,25 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
         const snap = element.snapshot;
         if (!snap?.valid) return [];
         const repoPath = element.repoPath!;
-        const branchCount = snap.branches.length;
+        const branches = snap.branches;
+        const localCount = branches.filter((r) => r.type === 'local-branch').length;
+        const remoteCount = branches.filter((r) => r.type === 'remote-branch').length;
         const tagCount = snap.tags.length;
         const subCount = snap.submodules.length;
         return [
-          { kind: 'branch-group', label: `分支 (${branchCount})`, collapsible: 2, repoPath, contextValue: 'branch-group', icon: 'git-branch' },
+          { kind: 'branch-group', label: `本地分支 (${localCount})`, collapsible: 2, repoPath, contextValue: 'branch-local', icon: 'git-branch' },
+          { kind: 'remote-group', label: `远程分支 (${remoteCount})`, collapsible: 2, repoPath, contextValue: 'branch-remote', icon: 'cloud' },
           { kind: 'tag-group', label: `标签 (${tagCount})`, collapsible: 1, repoPath, contextValue: 'tag-group', icon: 'tag' },
           { kind: 'sub-group', label: `子模块 (${subCount})`, collapsible: 2, repoPath, contextValue: 'sub-group', icon: 'archive' },
         ];
       }
       case 'branch-group':
         return this.store.get(element.repoPath!)?.branches
+          .filter((r) => r.type === 'local-branch')
+          .map((r) => makeBranchNode(element.repoPath!, r, this.isCurrent(element, r))) ?? [];
+      case 'remote-group':
+        return this.store.get(element.repoPath!)?.branches
+          .filter((r) => r.type === 'remote-branch')
           .map((r) => makeBranchNode(element.repoPath!, r, false)) ?? [];
       case 'tag-group':
         return this.store.get(element.repoPath!)?.tags
@@ -81,5 +89,11 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
       default:
         return [];
     }
+  }
+
+  /** 本地分支是否为当前 HEAD（远程分支不会匹配分支名，天然排除） */
+  private isCurrent(element: TreeNode, ref: { type: string; name: string }): boolean {
+    const snap = element.snapshot;
+    return snap?.head.kind === 'branch' && snap.head.name === ref.name;
   }
 }

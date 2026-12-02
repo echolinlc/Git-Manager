@@ -3,7 +3,7 @@ import type { RepoSnapshot, SubmoduleState, RefInfo, PointerChange } from '../gi
 
 export type TreeNodeKind =
   | 'repo'
-  | 'branch-group' | 'branch'
+  | 'branch-group' | 'remote-group' | 'branch'
   | 'tag-group' | 'tag'
   | 'sub-group' | 'submodule' | 'submodule-nested'
   | 'pointer-history-root' | 'pointer-history-entry' | 'loading';
@@ -70,6 +70,17 @@ export function makeBranchNode(repoPath: string, ref: RefInfo, isCurrent: boolea
 
 export function makeTagNode(repoPath: string, ref: RefInfo): TreeNode {
   return makeBranchNode(repoPath, ref, false);
+}
+
+/** 分组节点（本地/远程分支组、标签组、子模块组） */
+export function makeGroupNode(
+  kind: Extract<TreeNodeKind, 'branch-group' | 'remote-group' | 'tag-group' | 'sub-group'>,
+  label: string,
+  repoPath: string,
+  icon: string,
+  contextValue: string,
+): TreeNode {
+  return { kind, label, collapsible: 1, repoPath, icon, contextValue };
 }
 
 /**

@@ -2,9 +2,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   makeRepoNode, makeBranchNode, makeTagNode, makeSubmoduleNode,
-  makePointerHistoryRoot, nodeContext, nodeLabel, nodeTooltip,
+  makePointerHistoryRoot, makeGroupNode, nodeContext, nodeLabel, nodeTooltip,
 } from '../../src/views/treeNodes.js';
-import type { SubmoduleState, RepoSnapshot } from '../../src/git/types.js';
+import type { SubmoduleState, RepoSnapshot, RefInfo } from '../../src/git/types.js';
 
 function fakeSub(over: Partial<SubmoduleState>): SubmoduleState {
   return {
@@ -111,5 +111,36 @@ describe('指针历史节点', () => {
     const node = makePointerHistoryRoot('C:/r/deva', 'softplan');
     expect(node.repoPath).toBe('C:/r/deva');
     expect(node.submodulePath).toBe('softplan');
+  });
+});
+
+describe('分支分组节点（本地/远程两组）', () => {
+  const fakeRef = (name: string, type: RefInfo['type']): RefInfo => ({
+    name, type, commit: 'c'.repeat(40),
+  });
+
+  it('本地/远程分组节点各自 kind 与 contextValue', () => {
+    const local = makeGroupNode('branch-group', '本地分支 (2)', 'C:/r/deva', 'git-branch', 'branch-local');
+    const remote = makeGroupNode('remote-group', '远程分支 (1)', 'C:/r/deva', 'cloud', 'branch-remote');
+    expect(local.kind).toBe('branch-group');
+    expect(local.contextValue).toBe('branch-local');
+    expect(local.icon).toBe('git-branch');
+    expect(remote.kind).toBe('remote-group');
+    expect(remote.contextValue).toBe('branch-remote');
+    expect(remote.icon).toBe('cloud');
+  });
+
+  it('当前分支指示只出现在本地分支节点上', () => {
+    const local = makeBranchNode('C:/r/deva', fakeRef('main', 'local-branch'), true);
+    const remote = makeBranchNode('C:/r/deva', fakeRef('origin/main', 'remote-branch'), false);
+    expect(nodeLabel(local)).toContain('← 当前');
+    expect(remote.description).toBeUndefined();
+    expect(nodeLabel(remote)).not.toContain('当前');
+  });
+
+  it('远程分支节点 kind 仍为 branch（复用 checkout 命令上下文）', () => {
+    const remote = makeBranchNode('C:/r/deva', fakeRef('origin/dev', 'remote-branch'), false);
+    expect(remote.kind).toBe('branch');
+    expect(nodeContext(remote)).toBe('branch');
   });
 });
