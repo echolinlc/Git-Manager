@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { join } from 'path';
 import { writeFileSync } from 'fs';
 import {
-  tempDir, initRepo, addSubmodule, createTag, git,
+  tempDir, initRepo, addSubmodule, createTag, git, commitFile,
 } from '../helpers/repos.js';
 import { planBatch } from '../../src/orchestrator/batchPlanner.js';
 import { executeBatchPlan } from '../../src/orchestrator/seriesExecutor.js';
@@ -98,5 +98,30 @@ describe('executeBatchPlan', { timeout: 180000 }, () => {
     });
     expect(events[0]).toBe(`1/2:${deva}`);
     expect(events[1]).toBe(`2/2:${devb}`);
+  });
+
+  it('三仓库两失败：汇总计数与失败明细正确', { timeout: 240000 }, async () => {
+    // 恢复分支 HEAD（前序用例可能把 dev 检出到 detached）
+    for (const d of [deva, devb, devc]) {
+      git(d, 'checkout', 'main');
+      git(d, 'reset', '--hard', 'main');
+    }
+    // devb/devc 的子模块远程弄坏 → latest 操作 fetch 失败，deva 正常
+    git(devb, 'submodule', 'set-url', 'softplan', '/nonexistent/b.git');
+    git(devc, 'submodule', 'set-url', 'softplan', '/nonexistent/c.git');
+    // 推进源仓库并推送，使 deva 的子模块 fetch/pull 有新目标
+    commitFile(softSrcA, 'adv2.txt', 'x\n', 'advance');
+    const softBare = join(root, 'softplan-src-bare.git');
+    git(root, 'clone', '--bare', softSrcA, softBare); // 源仓库需要可推送的远程
+    git(softSrcA, 'remote', 'add', 'origin', softBare);
+    git(softSrcA, 'push', 'origin', 'main');
+
+    const plan = await planBatch([deva, devb, devc], 'softplan', 'latest');
+    const result = await executeBatchPlan(plan, {});
+    expect(result.failedCount).toBe(2);
+    expect(result.successCount).toBe(1);
+    const failed = result.results.filter((r) => r.status === 'failed');
+    expect(failed.map((f) => f.repoPath).sort()).toEqual([devb, devc].sort());
+    expect(failed.every((f) => f.error)).toBe(true);
   });
 });

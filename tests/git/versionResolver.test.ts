@@ -112,4 +112,19 @@ describe('resolveVersion（真实仓库，五级优先级）', () => {
     expect(v.nearestTag).toBe('v1.8.2');
     expect(v.distance).toBe(1);
   });
+
+  it('多标签同 SHA：取最高语义化版本（真实仓库）', { timeout: 60000 }, async () => {
+    const root2 = tempDir();
+    const r2 = initRepo(root2, 'multi-tag');
+    commitFile(r2, 'a.txt', '1\n', 'c1');
+    git(r2, 'tag', 'v1.2.0');
+    git(r2, 'tag', 'v1.10.0');
+    git(r2, 'tag', 'v1.9.0');
+    git(r2, 'tag', 'release-notes');
+    const sha = git(r2, 'rev-parse', 'HEAD').trim();
+    const v = await resolveVersion(r2, sha);
+    expect(v.kind).toBe('tag');
+    expect(v.display).toContain('v1.10.0'); // 数字感知取最高（v1.10.0 > v1.9.0 > v1.2.0）
+    expect(v.tags).toHaveLength(4);
+  });
 });

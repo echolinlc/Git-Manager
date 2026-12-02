@@ -94,4 +94,19 @@ describe('repoScanner', () => {
     expect(snap.submodules[0].headSha).not.toBe(snap.submodules[0].recordedSha);
     expect(snap.driftedCount).toBe(1);
   });
+
+  it('浅克隆：标签列表为空但不报错（降级基础）', { timeout: 60000 }, async () => {
+    const root3 = tempDir();
+    const src = initRepo(root3, 'shallow-src');
+    commitFile(src, 'a.txt', 'a\n', 'a');
+    createTag(src, 'v1.0.0');
+    commitFile(src, 'b.txt', 'b\n', 'b');
+    const dest = join(root3, 'shallow-clone');
+    // file:// 协议使 --depth 真正生效（本地路径克隆会忽略 --depth 并带来全部标签）
+    git(root3, 'clone', '--depth', '1', `file:///${src.replace(/\\/g, '/')}`, dest);
+    const snap = await scanRepo(dest);
+    expect(snap.valid).toBe(true);
+    expect(snap.tags).toHaveLength(0); // 浅克隆无标签 → 版本解析自然降级到 L2/L4/L5
+    expect(snap.branches.length).toBeGreaterThan(0);
+  });
 });
