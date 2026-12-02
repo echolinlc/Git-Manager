@@ -86,19 +86,11 @@ export function registerCommands(
     );
     if (confirm !== '更新') return;
     const r = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `更新子模块: ${repoName}`, cancellable: true },
-      async (_p, token) => {
-        // 取消在操作间隙生效（当前子模块检出完成后停止）
-        const check = setInterval(() => { void token.isCancellationRequested; }, 200);
-        try {
-          return await updateSubmodulesLatest(node.repoPath!, {
-            recursive: true,
-            onProgress: (m) => statusBar.setProgress(`更新子模块: ${m}`),
-          });
-        } finally {
-          clearInterval(check);
-        }
-      },
+      { location: vscode.ProgressLocation.Notification, title: `更新子模块: ${repoName}` },
+      async () => updateSubmodulesLatest(node.repoPath!, {
+        recursive: true,
+        onProgress: (m) => statusBar.setProgress(`更新子模块: ${m}`),
+      }),
     );
     showResult(r.success ? '更新完成' : `更新失败: ${r.error}`);
     await store.refreshAll();

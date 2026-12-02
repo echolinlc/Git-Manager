@@ -7,7 +7,8 @@ import {
 } from './treeNodes.js';
 import { getPointerHistory } from '../git/index.js';
 
-export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {  private _onDidChangeTreeData = new vscode.EventEmitter<TreeNode | undefined>();
+export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
+  private _onDidChangeTreeData = new vscode.EventEmitter<TreeNode | undefined>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   constructor(private store: SnapshotStore) {
