@@ -23,8 +23,10 @@ export interface TreeNode {
   ref?: RefInfo;
   sub?: SubmoduleState;
   depth?: number;
+  /** 相对仓库根的完整子模块路径（嵌套时含父级前缀，如 'softplan/lib'）；指针历史查询用 */
   submodulePath?: string;
-  history?: PointerChange[];
+  /** 历史条目节点：该节点对应的指针变更（切换到此提交用） */
+  history?: PointerChange;
   snapshot?: RepoSnapshot;
 }
 
@@ -70,7 +72,17 @@ export function makeTagNode(repoPath: string, ref: RefInfo): TreeNode {
   return makeBranchNode(repoPath, ref, false);
 }
 
-export function makeSubmoduleNode(sub: SubmoduleState, depth: number): TreeNode {
+/**
+ * 子模块节点。
+ * @param sub 子模块状态
+ * @param depth 嵌套层级（0 = 一级子模块）
+ * @param fullPath 相对仓库根的完整路径（嵌套时含父级前缀，如 'softplan/lib'）；
+ *   指针历史查询需要完整路径，未传时回退为 sub.path
+ * @param repoPath 所属仓库绝对路径
+ */
+export function makeSubmoduleNode(
+  sub: SubmoduleState, depth: number, fullPath?: string, repoPath?: string,
+): TreeNode {
   const kind: TreeNodeKind = depth === 0 ? 'submodule' : 'submodule-nested';
   const ctx = kind === 'submodule' ? 'submodule' : 'submodule-nested';
   let label: string;
@@ -90,7 +102,10 @@ export function makeSubmoduleNode(sub: SubmoduleState, depth: number): TreeNode 
     kind, label, tooltip,
     icon: !sub.initialized ? 'circle-slash' : sub.conflict ? 'error' : sub.headSha !== sub.recordedSha ? 'warning' : 'check',
     collapsible: 1, // 子模块可展开：嵌套子模块 + 指针历史
-    sub, depth, contextValue: ctx,
+    repoPath,
+    sub, depth,
+    submodulePath: fullPath ?? sub.path,
+    contextValue: ctx,
   };
 }
 
@@ -110,7 +125,7 @@ export function makeHistoryEntry(repoPath: string, submodulePath: string, entry:
     tooltip: `${entry.commit.subject}\n${entry.commit.author} ${entry.commit.date}\n${arrow}`,
     icon: 'git-commit',
     collapsible: 0,
-    repoPath, submodulePath, contextValue: 'submodule-history-entry',
+    repoPath, submodulePath, history: entry, contextValue: 'submodule-history-entry',
   };
 }
 
