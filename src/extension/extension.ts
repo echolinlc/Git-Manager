@@ -31,6 +31,18 @@ export function activate(context: vscode.ExtensionContext): void {
   registerDiffContentProvider(context);
   store.onChange(() => {
     void scmManager.syncAll();
+    // 内置 Git 扩展重复注册检测（§5.4，快照就绪后提示一次）
+    const subPaths: string[] = [];
+    for (const p of store.getRepos()) {
+      const snap = store.get(p);
+      for (const sub of snap?.submodules ?? []) {
+        if (sub.initialized) subPaths.push(sub.fullPath);
+        for (const nested of sub.nested) {
+          if (nested.initialized) subPaths.push(nested.fullPath);
+        }
+      }
+    }
+    if (subPaths.length) scmManager.detectBuiltinDuplication(subPaths);
   });
   void scmManager.syncAll();
 
