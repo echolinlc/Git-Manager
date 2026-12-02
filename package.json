@@ -107,6 +107,15 @@
       {
         "command": "gitManager.showGitlinkDetail",
         "title": "查看子模块指针详情"
+      },
+      {
+        "command": "gitManager.commitRepo",
+        "title": "提交仓库变更（全部）",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "gitManager.commitRepoStaged",
+        "title": "提交仓库变更（仅已暂存）"
       }
     ],
     "menus": {
@@ -174,6 +183,21 @@
           "when": "view == gitManager.overview && viewItem == repo"
         },
         {
+          "command": "gitManager.commitRepo",
+          "group": "inline@4",
+          "when": "view == gitManager.overview && viewItem == repo"
+        },
+        {
+          "command": "gitManager.commitRepo",
+          "group": "inline@1",
+          "when": "view == gitManager.overview && viewItem == changes-group"
+        },
+        {
+          "command": "gitManager.commitRepoStaged",
+          "group": "inline@2",
+          "when": "view == gitManager.overview && viewItem == changes-group"
+        },
+        {
           "command": "gitManager.stageFile",
           "group": "1_mod@1",
           "when": "view == gitManager.overview && viewItem == sub-change"
@@ -233,6 +257,14 @@
         },
         {
           "command": "gitManager.showGitlinkDetail",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.commitRepo",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.commitRepoStaged",
           "when": "false"
         }
       ],

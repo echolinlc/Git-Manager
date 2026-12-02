@@ -17,6 +17,7 @@ import type { RollbackPoint, SwitchSubTarget, VersionInfo } from '../git/types.j
 import type { SnapshotStore } from './store.js';
 import type { StatusBar } from './statusBar.js';
 import type { TreeNode } from '../views/treeNodes.js';
+import { commitRepoChanges } from './commitBox.js';
 
 /** 会话级回滚点缓存（repoPath → 最近一次操作的回滚点） */
 export const lastRollbackPoints = new Map<string, RollbackPoint>();
@@ -190,6 +191,18 @@ export function registerCommands(
   reg('gitManager.batchOpAll', async () => {
     await showBatchFlow(store.getRepos(), store, statusBar);
   });
+
+  // ---- 仓库提交流程（总览 repo 节点 / 变更组入口） ----
+
+  const commitRepo = (mode: 'all' | 'staged') => async (node: TreeNode) => {
+    const repoPath = node.snapshot?.path ?? node.repoPath;
+    if (!repoPath) return;
+    const repoName = node.snapshot?.name ?? basename(repoPath);
+    await commitRepoChanges(repoPath, repoName, mode);
+    await store.refreshAll();
+  };
+  reg('gitManager.commitRepo', commitRepo('all'));
+  reg('gitManager.commitRepoStaged', commitRepo('staged'));
 
   reg('gitManager.showPointerHistory', async (node: TreeNode) => {
     if (!node.repoPath || !node.sub) return;
