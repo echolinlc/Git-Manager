@@ -172,7 +172,9 @@ describe('executeBatchPlans / mergeBatchResults（多子模块顺序执行）', 
     const plans = await planBatchMulti([deva, devb], ['softplan', 'relay'], 'latest');
     let calls = 0;
     const results = await executeBatchPlans(plans, {
-      shouldCancel: () => ++calls > 2, // 第一个计划执行到第二个仓库后取消
+      // 取消检查在每个仓库开始前进行：calls=1（计划0仓库1）放行，
+      // calls=2（计划0仓库2）触发取消 → 计划0 第二仓库起标记 cancelled
+      shouldCancel: () => ++calls > 1,
     });
     expect(results[0].cancelled).toBe(true);
     expect(results[1].cancelled).toBe(true);
