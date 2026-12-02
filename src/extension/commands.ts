@@ -5,6 +5,9 @@ import {
   planSwitch, executeSwitch, updateSubmodulesLatest, commitPointerChanges,
   rollbackToPoint, execGit, resolveVersion,
 } from '../git/index.js';
+import { openSubmoduleDiff } from '../scm/diffContent.js';
+import { showGitlinkDetail } from '../scm/gitlinkDetail.js';
+import type { ScmManager } from '../scm/scmManager.js';
 import {
   planBatch, collectVersionCandidates, executeBatchPlan, scanDirForRepos,
   opKindLabel, isVersionOp, isRecursiveOp,
@@ -22,6 +25,7 @@ export function registerCommands(
   store: SnapshotStore,
   provider: { refresh(): void },
   statusBar: StatusBar,
+  scmManager?: ScmManager,
 ): void {
   const reg = (id: string, fn: (...args: never[]) => unknown) =>
     context.subscriptions.push(vscode.commands.registerCommand(id, fn));
@@ -162,6 +166,101 @@ export function registerCommands(
     if (!node.repoPath || !node.sub) return;
     await vscode.commands.executeCommand('gitManager.overview.focus');
     void vscode.window.showInformationMessage(`展开 ${node.submodulePath ?? node.sub.path} 节点查看指针历史`);
+  });
+
+  // ---- SCM 子模块命令 ----
+
+  /** 资源状态点击 diff：state 为 'staged'|'unstaged'|'untracked'（submoduleSCM 传入） */
+  reg('gitManager.openSubmoduleFileDiff', async (subFullPath: string, filePath: string, state: string) => {
+    if (typeof subFullPath !== 'string' || typeof filePath !== 'string') return;
+    if (state === 'staged') {
+      await openSubmoduleDiff(subFullPath, filePath, { staged: true });
+    } else if (state === 'untracked') {
+      // 左侧空内容：gitmgr uri sha 段用 'empty'（provider 对 empty 返回 ''）
+      await openSubmoduleDiff(subFullPath, filePath, { baseSha: 'empty', baseLabel: '(无原始内容)' });
+    } else {
+      await openSubmoduleDiff(subFullPath, filePath, { baseSha: 'HEAD' });
+    }
+  });
+
+  /**
+   * 从 SCM 资源右键菜单参数定位子模块与相对文件路径。
+   * 菜单参数签名 (resourceGroup, resourceState)：resourceState.resourceUri 是文件 Uri。
+   * 通过文件 Uri 对 ScmManager 已知 subFullPath 做最长前缀匹配（嵌套子模块时取最深处）。
+   */
+  function locateSubFile(args: unknown[]): { subFullPath: string; filePath: string } | undefined {
+    const uri = args.find((a) => a instanceof vscode.Uri) as vscode.Uri | undefined;
+    if (!uri || !scmManager) return undefined;
+    const fsPath = uri.fsPath.replace(/\\/g, '/');
+    const candidates = scmManager.subFullPaths()
+      .map((p) => p.replace(/\\/g, '/').replace(/\/$/, ''))
+      .filter((p) => fsPath.startsWith(`${p}/`) || fsPath === p)
+      .sort((a, b) => b.length - a.length); // 最长前缀优先
+    const subFullPath = candidates[0];
+    if (!subFullPath) return undefined;
+    return { subFullPath, filePath: fsPath.slice(subFullPath.length + 1) };
+  }
+
+  reg('gitManager.stageFile', async (...args: unknown[]) => {
+    const loc = locateSubFile(args);
+    if (!loc) return;
+    await execGit(['add', '--', loc.filePath], { cwd: loc.subFullPath });
+    await scmManager?.refreshAll();
+  });
+
+  reg('gitManager.unstageFile', async (...args: unknown[]) => {
+    const loc = locateSubFile(args);
+    if (!loc) return;
+    await execGit(['reset', '--', loc.filePath], { cwd: loc.subFullPath });
+    await scmManager?.refreshAll();
+  });
+
+  reg('gitManager.discardFile', async (...args: unknown[]) => {
+    const loc = locateSubFile(args);
+    if (!loc) return;
+    const fileName = loc.filePath.split('/').pop() ?? loc.filePath;
+    const isUntracked = await execGit(['status', '--porcelain', '--', loc.filePath], { cwd: loc.subFullPath });
+    const untracked = /^\?\?/.test(isUntracked.stdout.trim());
+    const confirm = await vscode.window.showWarningMessage(
+      `放弃对 ${fileName} 的更改？${untracked ? '（未跟踪文件将被删除）' : '该文件将还原到最后一次提交的内容，不可恢复。'}`,
+      { modal: true }, '放弃',
+    );
+    if (confirm !== '放弃') return;
+    if (untracked) {
+      await execGit(['clean', '-f', '--', loc.filePath], { cwd: loc.subFullPath });
+    } else {
+      // staged 改动需先 unstage 再 checkout 才能完整还原
+      await execGit(['checkout', '--', loc.filePath], { cwd: loc.subFullPath });
+    }
+    await scmManager?.refreshAll();
+  });
+
+  reg('gitManager.commitSubmodule', async (...args: unknown[]) => {
+    const scmProvider = args.find(
+      (a) => typeof a === 'object' && a !== null && 'rootUri' in a,
+    ) as { rootUri?: vscode.Uri } | undefined;
+    const subFullPath = scmProvider?.rootUri?.fsPath;
+    if (!subFullPath || !scmManager) return;
+    const scm = scmManager.get(subFullPath) ?? scmManager.get(subFullPath.replace(/\\/g, '/'));
+    const message = scm?.sc.inputBox.value;
+    if (!scm || !message?.trim()) {
+      void vscode.window.showWarningMessage('请先填写提交信息');
+      return;
+    }
+    try {
+      await execGit(['add', '-A'], { cwd: subFullPath });
+      await execGit(['commit', '-m', message.trim()], { cwd: subFullPath });
+      scm.sc.inputBox.value = '';
+      await scmManager.refreshAll();
+      void vscode.window.showInformationMessage('子模块已提交（父仓库指针可能已变更，可在总览提交指针）');
+    } catch (err) {
+      void vscode.window.showErrorMessage(`子模块提交失败: ${String(err)}`);
+    }
+  });
+
+  reg('gitManager.showGitlinkDetail', async (node: TreeNode) => {
+    if (!node.repoPath || !node.sub) return;
+    await showGitlinkDetail(node.repoPath, node.submodulePath ?? node.sub.path, node.sub.fullPath);
   });
 }
 

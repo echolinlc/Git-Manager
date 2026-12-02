@@ -65,6 +65,11 @@ export class ScmManager {
     return this.scms.get(subFullPath);
   }
 
+  /** 全部已注册的子模块根路径（资源 Uri 反查定位用） */
+  subFullPaths(): string[] {
+    return [...this.scms.keys()];
+  }
+
   /** 内置扩展重复注册检测（共存提示） */
   detectBuiltinDuplication(submodulePaths: string[]): void {
     void vscode.extensions.getExtension('vscode.git')?.activate().then((api) => {

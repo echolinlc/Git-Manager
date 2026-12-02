@@ -93,6 +93,16 @@
       {
         "command": "gitManager.discardFile",
         "title": "放弃更改"
+      },
+      {
+        "command": "gitManager.commitSubmodule",
+        "title": "提交子模块更改",
+        "icon": "$(check)",
+        "enablement": "scmProvider == git-manager"
+      },
+      {
+        "command": "gitManager.showGitlinkDetail",
+        "title": "查看子模块指针详情"
       }
     ],
     "menus": {
@@ -145,6 +155,11 @@
           "when": "view == gitManager.overview && viewItem =~ /^submodule/"
         },
         {
+          "command": "gitManager.showGitlinkDetail",
+          "group": "1-sub@3",
+          "when": "view == gitManager.overview && viewItem =~ /^submodule/"
+        },
+        {
           "command": "gitManager.batchOp",
           "group": "2-batch@1",
           "when": "view == gitManager.overview && viewItem == repo"
@@ -186,6 +201,10 @@
         {
           "command": "gitManager.discardFile",
           "when": "false"
+        },
+        {
+          "command": "gitManager.showGitlinkDetail",
+          "when": "false"
         }
       ],
       "scm/resourceState/context": [
@@ -202,6 +221,13 @@
         {
           "command": "gitManager.discardFile",
           "group": "1_modification@3",
+          "when": "scmProvider == git-manager"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "gitManager.commitSubmodule",
+          "group": "navigation",
           "when": "scmProvider == git-manager"
         }
       ]

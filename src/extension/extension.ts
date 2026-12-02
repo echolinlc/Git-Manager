@@ -5,6 +5,8 @@ import { OverviewProvider } from '../views/overviewProvider.js';
 import { StatusBar } from './statusBar.js';
 import { registerCommands } from './commands.js';
 import { registerWatchers } from './watchers.js';
+import { ScmManager } from '../scm/scmManager.js';
+import { registerDiffContentProvider } from '../scm/diffContent.js';
 
 export function activate(context: vscode.ExtensionContext): void {
   const cfg = vscode.workspace.getConfiguration('git-manager');
@@ -21,7 +23,17 @@ export function activate(context: vscode.ExtensionContext): void {
   const statusBar = new StatusBar(store);
   statusBar.show();
 
-  registerCommands(context, store, provider, statusBar);
+  // SCM 子模块视图 + gitmgr diff 内容提供器（§5.2）
+  const output = vscode.window.createOutputChannel('Git Manager');
+  const scmManager = new ScmManager(store, output);
+  context.subscriptions.push({ dispose: () => scmManager.disposeAll() });
+  registerCommands(context, store, provider, statusBar, scmManager);
+  registerDiffContentProvider(context);
+  store.onChange(() => {
+    void scmManager.syncAll();
+  });
+  void scmManager.syncAll();
+
   const watchers = registerWatchers(context, store, cfg.get('debounceMs') ?? 800);
 
   // 仓库列表变更（addRepo/scanWorkspace 修改配置）后重建 watcher
@@ -34,7 +46,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
-  context.subscriptions.push(treeView, statusBar, cfgListener, { dispose: () => void store.refreshAll() });
+  context.subscriptions.push(treeView, statusBar, cfgListener, { dispose: () => void store.refreshAll() }, output);
 
   // 激活全量采集（§4.3）
   void store.refreshAll();
