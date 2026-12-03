@@ -318,9 +318,9 @@
         },
         "git-manager.scmDepth": {
           "type": "number",
-          "default": 1,
+          "default": 0,
           "enum": [0, 1, 2],
-          "description": "子模块 SCM 视图创建深度（0=关闭 1=仅一级 2=含二级）"
+          "description": "子模块 SCM 独立标题创建深度（0=默认关闭，原生已在父之下展示子模块；1=仅一级 2=含二级）"
         },
         "git-manager.scmMode": {
           "type": "string",

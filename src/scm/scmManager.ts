@@ -5,7 +5,7 @@ import { SubmoduleSCM } from './submoduleSCM.js';
 
 /**
  * 按 store 快照同步子模块 SourceControl 的创建/销毁。
- * 配置 git-manager.scmDepth: 0=关闭 1=仅一级 2=含二级（默认 1）。
+ * 配置 git-manager.scmDepth: 0=关闭（默认，原生已在父之下展示子模块）1=仅一级 2=含二级。
  */
 export class ScmManager {
   private scms = new Map<string, SubmoduleSCM>(); // key: subFullPath
@@ -14,7 +14,7 @@ export class ScmManager {
 
   async syncAll(): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('git-manager');
-    const depth = cfg.get<number>('scmDepth', 1);
+    const depth = cfg.get<number>('scmDepth', 0);
     const wanted = new Map<string, { repoPath: string; subPath: string; fullPath: string }>();
     let validCount = 0;
     if (depth >= 1) {
