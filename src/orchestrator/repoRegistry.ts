@@ -127,7 +127,10 @@ export async function scanDirForRepos(
     return found;
   }
   const skip = knownSubmodulePaths;
+  // 扫描跳过的目录名：IDE 配置目录等（不是仓库，也不该下探）
+  const skipNames = new Set(['.vscode', '.idea', 'node_modules']);
   for (const name of entries) {
+    if (skipNames.has(name) || name.startsWith('.')) continue;
     const full = join(dir, name);
     if (skip?.has(normalizeRepoPath(full))) continue;
     if (await isGitRepo(full)) {
@@ -143,6 +146,7 @@ export async function scanDirForRepos(
       continue; // 普通文件等，跳过
     }
     for (const sub of subEntries) {
+      if (sub.startsWith('.')) continue;
       const subFull = join(full, sub);
       if (skip?.has(normalizeRepoPath(subFull))) continue;
       if (await isGitRepo(subFull)) found.push(subFull);
@@ -153,12 +157,10 @@ export async function scanDirForRepos(
 
 async function isGitRepo(path: string): Promise<boolean> {
   if (!existsSync(path)) return false;
-  try {
-    const r = await execGit(['rev-parse', '--is-inside-work-tree'], { cwd: path, allowNonZero: true });
-    return r.exitCode === 0 && r.stdout.trim() === 'true';
-  } catch {
-    return false;
-  }
+  // 必须是仓库根：`.git` 直接位于 path 内（目录或文件形式）。
+  // 不能用 rev-parse --is-inside-work-tree：它对仓库内的任意子目录
+  // （如 .vscode/）都返回 true，会把仓库内部的普通目录误判为仓库。
+  return existsSync(join(path, '.git'));
 }
 
 /** 校验仓库列表：标记失效路径（设计文档 §11 仓库路径失效行） */
