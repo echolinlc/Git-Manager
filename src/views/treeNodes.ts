@@ -124,12 +124,12 @@ export function makeSubmoduleNode(
   const ctx = kind === 'submodule' ? 'submodule' : 'submodule-nested';
   let label: string;
   if (!sub.initialized) {
-    const tooltip = `${sub.path}：子模块未初始化（父仓库记录 ${sub.recordedSha.slice(0, 7)}）`;
+    const tooltip = `${sub.path}：子模块未初始化（父仓库记录 ${sub.recordedSha.slice(0, 7)}）。点击或右键「初始化子模块」可初始化`;
     label = `${sub.path}  ⊘未初始化`;
     return {
       kind, label, tooltip,
       icon: 'circle-slash',
-      collapsible: 1,
+      collapsible: 0, // 未初始化无可展开内容；点击节点即触发初始化命令
       repoPath,
       sub, depth,
       submodulePath: fullPath ?? sub.path,

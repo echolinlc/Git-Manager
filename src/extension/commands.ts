@@ -1,15 +1,17 @@
 // src/extension/commands.ts
 import * as vscode from 'vscode';
-import { basename } from 'path';
+import { basename, join } from 'path';
 import {
   planSwitch, executeSwitch, updateSubmodulesLatest, commitPointerChanges,
-  rollbackToPoint, execGit, resolveVersion, scanSubmodules,
+  rollbackToPoint, execGit, resolveVersion, scanSubmodules, GitError,
+  initSubmodules,
 } from '../git/index.js';
 import { openSubmoduleDiff } from '../scm/diffContent.js';
 import { showGitlinkDetail } from '../scm/gitlinkDetail.js';
 import type { ScmManager } from '../scm/scmManager.js';
 import {
   planBatchMulti, collectVersionCandidates, executeBatchPlans, mergeBatchResults, scanDirForRepos,
+  collectSubmodulePaths, normalizeRepoPath,
   opKindLabel, isVersionOp, isRecursiveOp,
 } from '../orchestrator/index.js';
 import type { LayerTarget } from '../orchestrator/index.js';
@@ -21,6 +23,31 @@ import { commitRepoChanges } from './commitBox.js';
 
 /** 会话级回滚点缓存（repoPath → 最近一次操作的回滚点） */
 export const lastRollbackPoints = new Map<string, RollbackPoint>();
+
+/**
+ * 工作区 git 仓库自动发现（Feature 1/2）：
+ * 逐工作区目录扫描，第一遍收集仓库，第二遍收集这些仓库的一级子模块目录，
+ * 再过滤掉"恰好是子模块"的发现结果（子模块目录本身是有效 git 仓库，
+ * 不剔除会被误注册为独立仓库，父仓库 a 的子模块 b 会与其并列出现）。
+ * 返回发现（过滤后）的仓库绝对路径列表；不修改配置与 store。
+ */
+export async function autoDiscoverRepos(store: SnapshotStore): Promise<string[]> {
+  const folders = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [];
+  const found: string[] = [];
+  for (const f of folders) found.push(...await scanDirForRepos(f));
+  if (!found.length) return [];
+  // 第二遍：收集发现仓库 + 已配置仓库的子模块目录，剔除它们（避免父仓库的子模块被注册为独立仓库）
+  const subDirs = await collectSubmodulePaths([...new Set([...store.getRepos(), ...found])]);
+  return found.filter((p) => !subDirs.has(normalizeRepoPath(p)));
+}
+
+/** 把仓库路径合并进配置 + store 并刷新（addRepo/scanWorkspace/自动发现共用） */
+export async function addRepoPaths(merged: string[], store: SnapshotStore): Promise<void> {
+  const cfg = vscode.workspace.getConfiguration('git-manager');
+  await cfg.update('repoPaths', merged, vscode.ConfigurationTarget.Global);
+  store.setRepos(merged);
+  await store.refreshAll();
+}
 
 export function registerCommands(
   context: vscode.ExtensionContext,
@@ -48,16 +75,11 @@ export function registerCommands(
     const added = picked[0].fsPath;
     const cfg = vscode.workspace.getConfiguration('git-manager');
     const current: string[] = cfg.get('repoPaths') ?? [];
-    const merged = [...new Set([...current, added])];
-    await cfg.update('repoPaths', merged, vscode.ConfigurationTarget.Global);
-    store.setRepos(merged);
-    await store.refreshAll();
+    await addRepoPaths([...new Set([...current, added])], store);
   });
 
   reg('gitManager.scanWorkspace', async () => {
-    const folders = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [];
-    const found: string[] = [];
-    for (const f of folders) found.push(...await scanDirForRepos(f));
+    const found = await autoDiscoverRepos(store);
     if (!found.length) {
       void vscode.window.showInformationMessage('工作区中未发现 git 仓库');
       return;
@@ -65,10 +87,63 @@ export function registerCommands(
     const cfg = vscode.workspace.getConfiguration('git-manager');
     const current: string[] = cfg.get('repoPaths') ?? [];
     const merged = [...new Set([...current, ...found])];
-    await cfg.update('repoPaths', merged, vscode.ConfigurationTarget.Global);
-    store.setRepos(merged);
-    await store.refreshAll();
+    await addRepoPaths(merged, store);
     void vscode.window.showInformationMessage(`已追加 ${found.length} 个仓库`);
+  });
+
+  // 仓库克隆（＋ 按钮同位）：输入 URL → 选目标目录 → git clone → 注册到管理列表
+  reg('gitManager.cloneRepo', async () => {
+    const url = await vscode.window.showInputBox({
+      prompt: '远程仓库地址（URL）',
+      placeHolder: 'https://host/group/repo.git 或本地路径',
+      ignoreFocusOut: true,
+    });
+    if (!url?.trim()) return;
+    const target = await vscode.window.showOpenDialog({
+      canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
+      openLabel: '选择克隆目标位置',
+    });
+    if (!target?.length) return;
+    // 仓库名：URL 尾段去 .git（本地路径同样按尾段取名）
+    const tail = url.trim().replace(/\/+$/, '').split(/[\\/]/).pop() ?? 'repo';
+    const name = tail.replace(/\.git$/, '') || 'repo';
+    const dest = join(target[0].fsPath, name);
+    try {
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `克隆 ${name}…` },
+        () => execGit(['clone', url.trim(), dest], { cwd: target[0].fsPath, timeoutMs: 600_000 }),
+      );
+    } catch (err) {
+      const stderr = err instanceof GitError ? err.stderr : String(err);
+      void vscode.window.showErrorMessage(`克隆失败: ${stderr.trim() || String(err)}`);
+      return;
+    }
+    const cfg = vscode.workspace.getConfiguration('git-manager');
+    const current: string[] = cfg.get('repoPaths') ?? [];
+    await addRepoPaths([...new Set([...current, dest])], store);
+    void vscode.window.showInformationMessage(`已克隆并添加 ${name}`, '打开').then((pick) => {
+      if (pick === '打开') void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(dest));
+    });
+  });
+
+  // 初始化子模块（未初始化节点点击 / 右键）：auto-init 配置关闭时的手动入口
+  reg('gitManager.initSubmodule', async (node: TreeNode) => {
+    if (!node.repoPath || !node.sub) return;
+    const sub = node.sub;
+    if (sub.initialized) {
+      void vscode.window.showInformationMessage(`${sub.path} 已初始化`);
+      return;
+    }
+    const repoName = node.snapshot?.name ?? basename(node.repoPath);
+    const r = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `初始化子模块: ${sub.path}` },
+      () => initSubmodules(node.repoPath!, [sub.path]),
+    );
+    const failed = r.failed.map((f) => `${f.path}: ${f.reason}`).join('；');
+    showResult(failed
+      ? `初始化完成（部分失败）：${failed}`
+      : `${repoName} 子模块 ${sub.path} 已初始化`);
+    await store.refreshAll();
   });
 
   reg('gitManager.checkoutRef', async (node: TreeNode) => {
@@ -87,6 +162,16 @@ export function registerCommands(
   reg('gitManager.updateSubmodulesLatest', async (node: TreeNode) => {
     if (!node.repoPath) return;
     const repoName = node.snapshot?.name ?? node.repoPath.split(/[\\/]/).pop() ?? node.repoPath;
+    // autoInitSubmodules 开启时先自动初始化未初始化子模块（Feature 4）
+    const autoInit = vscode.workspace.getConfiguration('git-manager').get<boolean>('autoInitSubmodules', true);
+    let preInit: string[] = [];
+    if (autoInit) {
+      const r = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `初始化未初始化子模块: ${repoName}` },
+        () => initSubmodules(node.repoPath!),
+      );
+      preInit = r.done;
+    }
     const confirm = await vscode.window.showWarningMessage(
       `更新 ${repoName} 的子模块到各自远程分支最新？二者之间不保证历史一致性。`,
       { modal: true }, '更新',
@@ -99,7 +184,14 @@ export function registerCommands(
         onProgress: (m) => statusBar.setProgress(`更新子模块: ${m}`),
       }),
     );
-    showResult(r.success ? '更新完成' : `更新失败: ${r.error}`);
+    const skippedNote = r.skipped.length
+      ? `，跳过: ${r.skipped.map((s) => `${s.path}（${s.reason}）`).join('、')}`
+      : '';
+    showResult(
+      (r.success ? '更新完成' : `更新失败: ${r.error}`)
+      + (preInit.length ? `（已自动初始化 ${preInit.length} 个子模块）` : '')
+      + skippedNote,
+    );
     await store.refreshAll();
   });
 
@@ -451,6 +543,30 @@ export async function runSwitchFlow(
     void vscode.window.showErrorMessage(plan.risks[0].message);
     return;
   }
+  // autoInitSubmodules 开启时先自动初始化未初始化子模块（Feature 4），再继续切换
+  const autoInit = vscode.workspace.getConfiguration('git-manager').get<boolean>('autoInitSubmodules', true);
+  const uninitPaths = plan.targets.filter((t) => !t.initialized).map((t) => t.path);
+  let preInit: string[] = [];
+  if (autoInit && uninitPaths.length) {
+    const r = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: '初始化未初始化子模块…' },
+      () => initSubmodules(repoPath),
+    );
+    preInit = r.done;
+    if (preInit.length) {
+      plan.targets.forEach((t) => {
+        if (!t.initialized && preInit.includes(t.path)) {
+          t.initialized = true;
+          t.fullPath = `${repoPath.replace(/\\/g, '/')}/${t.path}`;
+        }
+      });
+      // 重新生成计划（初始化后未初始化行需要重算 fromSha/toSha）
+      const replanned = await planSwitch(repoPath, targetRef);
+      if (!replanned.risks.some((rk) => rk.kind === 'missing-ref')) {
+        plan.targets = replanned.targets;
+      }
+    }
+  }
   // 确认框（父子格式）：父行 + 每个子模块一行（嵌套缩进）+ 风险
   const pathPad = Math.max(...plan.targets.map((t) => t.path.length), 0);
   const subLines: string[] = [];
@@ -510,7 +626,8 @@ export async function runSwitchFlow(
     void vscode.window.showWarningMessage('切换已请求取消（当前操作完成后停止）');
   } else if (r.success) {
     const skipped = r.skipped.length ? `，跳过 ${r.skipped.length}` : '';
-    void vscode.window.showInformationMessage(`切换完成${skipped}`, '回滚').then((pick) => {
+    const initNote = preInit.length ? `（已自动初始化 ${preInit.length} 个子模块）` : '';
+    void vscode.window.showInformationMessage(`切换完成${skipped}${initNote}`, '回滚').then((pick) => {
       if (pick === '回滚') void vscode.commands.executeCommand('gitManager.rollbackRepo', makeRepoNodeForCommand(store, repoPath));
     });
   } else {
@@ -631,6 +748,16 @@ async function showBatchFlow(
     }
   }
   // 4. 计划（每子模块一份）+ 聚合确认
+  // autoInitSubmodules 开启时先对每个仓库自动初始化未初始化子模块（Feature 4）
+  const autoInit = vscode.workspace.getConfiguration('git-manager').get<boolean>('autoInitSubmodules', true);
+  if (autoInit) {
+    for (const rp of repoPaths) {
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `初始化未初始化子模块…` },
+        () => initSubmodules(rp),
+      );
+    }
+  }
   const plans = await planBatchMulti(repoPaths, subPaths, op, spec);
   const detailLines = [`仓库: ${repoPaths.length} 个, 子模块: ${subPaths.length} 个`];
   for (const plan of plans) {

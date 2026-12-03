@@ -4,7 +4,7 @@ import { basename } from 'path';
 import { SnapshotStore } from './store.js';
 import { OverviewProvider } from '../views/overviewProvider.js';
 import { StatusBar } from './statusBar.js';
-import { registerCommands } from './commands.js';
+import { registerCommands, autoDiscoverRepos, addRepoPaths } from './commands.js';
 import { registerWatchers } from './watchers.js';
 import { GutterManager } from './gutter.js';
 import { GraphView } from '../views/graphView.js';
@@ -90,6 +90,20 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   context.subscriptions.push(treeView, statusBar, cfgListener, { dispose: () => void store.refreshAll() }, output);
+
+  // 自动扫描当前打开文件夹的 git 仓库（Feature 1，内置 Git 扩展行为对齐）：
+  // autoScanWorkspace 开启时激活后自动发现工作区仓库并合并进管理列表。
+  // 发现逻辑与 scanWorkspace 共用 autoDiscoverRepos（含子模块目录剔除）。
+  if (cfg.get<boolean>('autoScanWorkspace', true)) {
+    void autoDiscoverRepos(store).then((found) => {
+      if (!found.length) return;
+      void addRepoPaths(
+        [...new Set([...(cfg.get<string[]>('repoPaths') ?? []), ...found])], store,
+      ).then(() => {
+        output.appendLine(`[自动扫描] 已发现并注册 ${found.length} 个仓库`);
+      });
+    });
+  }
 
   // 激活全量采集（§4.3）
   void store.refreshAll();

@@ -47,6 +47,15 @@
         "icon": "$(search)"
       },
       {
+        "command": "gitManager.cloneRepo",
+        "title": "Clone 远程仓库",
+        "icon": "$(desktop-download)"
+      },
+      {
+        "command": "gitManager.initSubmodule",
+        "title": "初始化子模块"
+      },
+      {
         "command": "gitManager.checkoutRef",
         "title": "切换到该分支/标签"
       },
@@ -141,6 +150,11 @@
           "when": "view == gitManager.overview"
         },
         {
+          "command": "gitManager.cloneRepo",
+          "group": "navigation",
+          "when": "view == gitManager.overview"
+        },
+        {
           "command": "gitManager.batchOpAll",
           "group": "2-batch@1",
           "when": "view == gitManager.overview"
@@ -185,6 +199,11 @@
         {
           "command": "gitManager.showGitlinkDetail",
           "group": "1-sub@3",
+          "when": "view == gitManager.overview && viewItem =~ /^submodule/"
+        },
+        {
+          "command": "gitManager.initSubmodule",
+          "group": "1-sub@0",
           "when": "view == gitManager.overview && viewItem =~ /^submodule/"
         },
         {
@@ -239,6 +258,10 @@
         },
         {
           "command": "gitManager.lockSubmoduleTo",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.initSubmodule",
           "when": "false"
         },
         {
@@ -327,6 +350,16 @@
           "enum": ["extension", "builtin"],
           "default": "extension",
           "description": "SCM 模式：extension=本插件管理全部变更视图；builtin=变更视图回退到原生 Git 扩展（本插件仅保留总览）"
+        },
+        "git-manager.autoScanWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "description": "激活时自动扫描当前打开文件夹下的 git 仓库并加入管理列表（子模块目录自动排除）"
+        },
+        "git-manager.autoInitSubmodules": {
+          "type": "boolean",
+          "default": true,
+          "description": "更新/切换/批量流程遇到未初始化子模块时自动执行 init（关闭则保持跳过并标注原因；总览树可点击未初始化节点手动初始化）"
         }
       }
     }

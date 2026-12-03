@@ -61,6 +61,14 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
         arguments: [node],
       };
     }
+    // 未初始化子模块：点击即初始化（Feature 4；autoInitSubmodules=false 时的手动入口）
+    if ((node.kind === 'submodule' || node.kind === 'submodule-nested') && node.sub && !node.sub.initialized) {
+      item.command = {
+        title: '初始化子模块',
+        command: 'gitManager.initSubmodule',
+        arguments: [node],
+      };
+    }
     return item;
   }
 
