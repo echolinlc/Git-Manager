@@ -3,7 +3,6 @@ import { describe, it, expect } from 'vitest';
 import {
   makeRepoNode, makeBranchNode, makeTagNode, makeSubmoduleNode,
   makePointerHistoryRoot, makeGroupNode, nodeContext, nodeLabel, nodeTooltip,
-  makeSubChangeGroup, makeSubChangeNode, makeChangesGroupNode, makeGitlinkChangeNode,
 } from '../../src/views/treeNodes.js';
 import type { SubmoduleState, RepoSnapshot, RefInfo } from '../../src/git/types.js';
 
@@ -22,7 +21,6 @@ describe('nodeContext（用于 menus 的 viewItem 匹配）', () => {
     expect(nodeContext({ kind: 'tag' } as never)).toBe('branch'); // 标签与分支共用 checkout 命令
     expect(nodeContext({ kind: 'submodule' } as never)).toBe('submodule');
     expect(nodeContext({ kind: 'pointer-history-entry' } as never)).toBe('submodule-history');
-    expect(nodeContext({ kind: 'sub-change' } as never)).toBe('sub-change');
   });
 });
 
@@ -155,63 +153,6 @@ describe('仓库节点聚合（Task 1：数字徽标）', () => {
     expect(nodeLabel(node)).toContain('v2.3.1');
     expect(nodeLabel(node)).not.toContain('TAG');
     expect(node.badgeCount).toBeUndefined();
-  });
-});
-
-describe('子模块内联变更节点（Task 4）', () => {
-  it('变更组节点携带 subFullPath 与 contextValue', () => {
-    const node = makeSubChangeGroup('C:/r/deva', 'C:/r/deva/softplan', 2);
-    expect(node.kind).toBe('sub-change-group');
-    expect(node.label).toBe('变更 (2)');
-    expect(node.subFullPath).toBe('C:/r/deva/softplan');
-    expect(nodeContext(node)).toBe('sub-change-group');
-  });
-
-  it('变更文件节点：状态描述 + rename 标签', () => {
-    const node = makeSubChangeNode('C:/r/deva', 'C:/r/deva/softplan', { path: 'a.txt', state: 'unstaged' });
-    expect(node.kind).toBe('sub-change');
-    expect(node.label).toBe('a.txt');
-    expect(node.description).toBe('已修改');
-    expect(nodeContext(node)).toBe('sub-change');
-    // Task 2：节点携带 filePath/changeState（命令直取，绕过描述反查）
-    expect(node.filePath).toBe('a.txt');
-    expect(node.changeState).toBe('unstaged');
-    const renamed = makeSubChangeNode('C:/r/deva', 'C:/r/deva/softplan', { path: 'b.txt', state: 'staged', renameFrom: 'old.txt' });
-    expect(renamed.label).toBe('old.txt → b.txt');
-    expect(renamed.description).toBe('已暂存');
-    expect(renamed.filePath).toBe('b.txt');
-    const untracked = makeSubChangeNode('C:/r/deva', 'C:/r/deva/softplan', { path: 'c.txt', state: 'untracked' });
-    expect(untracked.description).toBe('未跟踪');
-    expect(untracked.changeState).toBe('untracked');
-  });
-
-  it('变更组节点（makeChangesGroupNode）：父仓库与子模块两种形态', () => {
-    const parent = makeChangesGroupNode('C:/r/deva', 3);
-    expect(parent.kind).toBe('changes-group');
-    expect(parent.label).toBe('变更 (3)');
-    expect(parent.icon).toBe('diff-multiple');
-    expect(parent.contextValue).toBe('changes-group');
-    expect(parent.subFullPath).toBeUndefined();
-    const sub = makeChangesGroupNode('C:/r/deva', 1, 'C:/r/deva/softplan');
-    expect(sub.contextValue).toBe('sub-changes-group');
-    expect(sub.subFullPath).toBe('C:/r/deva/softplan');
-    expect(nodeContext(sub)).toBe('sub-changes-group');
-  });
-
-  it('gitlink 变更行节点：指针变更描述 + 载荷', () => {
-    const node = makeGitlinkChangeNode('C:/r/deva', 'C:/r/deva/softplan', {
-      path: 'softplan',
-      fromSha: 'a'.repeat(40), toSha: 'b'.repeat(40),
-      fromDisplay: 'v1.8.0 (aaaaaaa)', toDisplay: 'v1.8.2+2 (bbbbbbb)',
-    });
-    expect(node.kind).toBe('gitlink-change');
-    expect(node.label).toBe('softplan');
-    expect(node.description).toBe('指针变更 v1.8.0 (aaaaaaa) → v1.8.2+2 (bbbbbbb)');
-    expect(node.fromSha).toBe('a'.repeat(40));
-    expect(node.toSha).toBe('b'.repeat(40));
-    expect(node.subFullPath).toBe('C:/r/deva/softplan');
-    expect(node.submodulePath).toBe('softplan');
-    expect(nodeContext(node)).toBe('gitlink-change');
   });
 });
 

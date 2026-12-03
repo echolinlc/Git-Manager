@@ -87,4 +87,40 @@ describe('getPointerHistory', () => {
     expect(limited[0].fromSha).toBe(parentGitlink);
     expect(limited[0].fromSha).not.toBe('');
   });
+
+  it('嵌套子模块（b/lib）：gitlink 记录在内层仓库 b，历史可查询', { timeout: 30000 }, async () => {
+    // 结构：parent-a → b（子模块）→ lib（b 的子模块）。
+    // lib 的 gitlink 由仓库 b 记录，父仓库树中 b 是 gitlink，
+    // `git log -- b/lib` 在父仓库内恒为空（用户报告"嵌套指针历史不显示"的根因）
+    const nroot = tempDir();
+    const nrepo = initRepo(nroot, 'parent-a');
+    addSubmodule(nroot, nrepo, 'b', 1);
+    const bRepo = join(nrepo, 'b');
+    const libSrc = initRepo(nroot, 'lib-src');
+    git(bRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', libSrc, 'lib');
+    git(bRepo, 'commit', '-m', 'add submodule lib');
+    git(nrepo, 'add', 'b');
+    git(nrepo, 'commit', '-m', 'bump b');
+
+    // lib 指针推进两次：源仓库提交 + b 内检出 + b 记录新 gitlink
+    for (const [file, msg] of [
+      ['n1.txt', 'bump lib n1'],
+      ['n2.txt', 'bump lib n2'],
+    ] as const) {
+      commitFile(libSrc, file, 'x\n', file);
+      const sha = git(libSrc, 'rev-parse', 'HEAD').trim();
+      git(join(bRepo, 'lib'), 'fetch', 'origin');
+      git(join(bRepo, 'lib'), 'checkout', '--quiet', sha);
+      git(bRepo, 'add', 'lib');
+      git(bRepo, 'commit', '-m', msg);
+    }
+
+    // 父仓库视角（总览树传入 repoPath + 完整嵌套路径 b/lib）
+    const history = await getPointerHistory(nrepo, 'b/lib', 50);
+    expect(history.length).toBe(3); // 引入 + 两次 bump（历史记录在仓库 b 内）
+    expect(history[0].commit.subject).toBe('bump lib n2');
+    expect(history[0].toSha).not.toBe(history[0].fromSha);
+    expect(history[2].fromSha).toBe(''); // 引入提交
+    expect(history[0].path).toBe('b/lib');
+  });
 });

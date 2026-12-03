@@ -17,4 +17,3 @@ export { commitPointerChanges, type CommitPointerResult } from './committer.js';
 export { rollbackToPoint, type RollbackResult } from './rollback.js';
 export { getPointerHistory } from './pointerHistory.js';
 export { getSubmoduleChanges, type SubmoduleChange } from './submoduleChanges.js';
-export { getUncommittedChanges, type ChangeEntry } from './uncommitted.js';

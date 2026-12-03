@@ -1,6 +1,5 @@
 // src/extension/extension.ts
 import * as vscode from 'vscode';
-import { basename } from 'path';
 import { existsSync } from 'fs';
 import { SnapshotStore } from './store.js';
 import { OverviewProvider } from '../views/overviewProvider.js';
@@ -13,8 +12,6 @@ import {
   collectSubmodulePaths, mergeDiscovered, pruneOutsideInvalid, pickPathsUnderFolders,
 } from '../orchestrator/index.js';
 import { registerWatchers } from './watchers.js';
-import { GutterManager } from './gutter.js';
-import { GraphView } from '../views/graphView.js';
 import { ScmManager } from '../scm/scmManager.js';
 import { registerDiffContentProvider } from '../scm/diffContent.js';
 import { setGitLogger, initSubmodulesRecursive } from '../git/index.js';
@@ -79,21 +76,6 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   const watchers = registerWatchers(context, store, cfg.get('debounceMs') ?? 800);
-
-  // 编辑器 gutter 行级变更标记（未暂存红/已暂存绿，防抖刷新）
-  const gutter = new GutterManager(output);
-  context.subscriptions.push(gutter);
-
-  // 提交历史图 Webview（Task 5：总览标题栏入口 + 命令面板）
-  const graphView = new GraphView(
-    () => store.getRepos().map((p) => ({ path: p, name: store.get(p)?.name ?? basename(p) })),
-    context.extensionPath,
-    store,
-    statusBar,
-  );
-  context.subscriptions.push(
-    vscode.commands.registerCommand('gitManager.showGraph', () => void graphView.show()),
-  );
 
   // 仓库列表变更（addRepo/scanWorkspace 修改配置）后重建 watcher；
   // 工作区作用域配置：仅本窗口/本根目录的值变化才会触发 affectsConfiguration

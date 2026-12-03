@@ -6,10 +6,7 @@ export type TreeNodeKind =
   | 'branch-group' | 'remote-group' | 'branch'
   | 'tag-group' | 'tag'
   | 'sub-group' | 'submodule' | 'submodule-nested'
-  | 'changes-group'
   | 'sub-branch-group' | 'sub-remote-group' | 'sub-tag-group'
-  | 'sub-change-group' | 'sub-change'
-  | 'gitlink-change'
   | 'pointer-history-root' | 'pointer-history-entry' | 'loading';
 
 export interface TreeNode {
@@ -35,17 +32,8 @@ export interface TreeNode {
   /** 数字徽标（VSCode TreeItem.badge，黄球数字）：未提交变更数 */
   badgeCount?: number;
   badgeTooltip?: string;
-  /** 子模块节点展开后的变更组子节点载荷（Task 4 总览内联变更） */
+  /** 子模块分支/标签组：子模块工作目录（切换/取数按此分派） */
   subFullPath?: string;
-  /** gitlink-change 节点：父仓库记录 SHA / 工作区检出 SHA（展示名解析后由 fromDisplay/toDisplay 承载） */
-  fromSha?: string;
-  toSha?: string;
-  fromDisplay?: string;
-  toDisplay?: string;
-  /** 变更文件节点的状态（stageFile/unstageFile/discardFile 直取，绕过描述反查） */
-  changeState?: 'staged' | 'unstaged' | 'untracked';
-  /** 变更文件相对子模块根的路径（rename 时为新路径） */
-  filePath?: string;
 }
 
 export function makeRepoNode(repoPath: string, snap: RepoSnapshot | undefined): TreeNode {
@@ -211,77 +199,6 @@ export function makePointerHistoryRoot(repoPath: string, submodulePath: string):
   };
 }
 
-/** 子模块「变更」组节点（Task 4：总览树内联文件级变更） */
-export function makeSubChangeGroup(repoPath: string, subFullPath: string, count: number): TreeNode {
-  return {
-    kind: 'sub-change-group', label: `变更 (${count})`, icon: 'diff',
-    collapsible: 2, repoPath, subFullPath, submodulePath: subFullPath,
-    contextValue: 'sub-change-group',
-  };
-}
-
-/** 子模块内单个变更文件节点（点击 diff，右键暂存/取消暂存/放弃） */
-export function makeSubChangeNode(
-  repoPath: string, subFullPath: string,
-  change: { path: string; state: 'staged' | 'unstaged' | 'untracked'; renameFrom?: string },
-): TreeNode {
-  const stateDesc = change.state === 'staged' ? '已暂存'
-    : change.state === 'untracked' ? '未跟踪' : '已修改';
-  return {
-    kind: 'sub-change',
-    label: change.renameFrom ? `${change.renameFrom} → ${change.path}` : change.path,
-    description: stateDesc,
-    tooltip: `${change.path}（${stateDesc}）：点击打开 diff，右键可暂存 / 取消暂存 / 放弃更改`,
-    icon: change.state === 'staged' ? 'git-staging' : change.state === 'untracked' ? 'new-file' : 'edit',
-    collapsible: 0,
-    repoPath, subFullPath, submodulePath: subFullPath,
-    filePath: change.path,
-    changeState: change.state,
-    contextValue: 'sub-change',
-  };
-}
-
-/** 父仓库/子模块「变更」组节点（对称树：父与子共用同一分组形态） */
-export function makeChangesGroupNode(repoPath: string, count: number, subFullPath?: string): TreeNode {
-  return {
-    kind: 'changes-group',
-    label: `变更 (${count})`,
-    icon: 'diff-multiple',
-    collapsible: 1,
-    repoPath, subFullPath,
-    submodulePath: subFullPath,
-    contextValue: subFullPath ? 'sub-changes-group' : 'changes-group',
-  };
-}
-
-/**
- * gitlink 变更行节点（父仓库变更组内）：
- * description = `指针变更 ${fromDisplay} → ${toDisplay}`（解析名，解析失败回退短 SHA）。
- * 点击打开指针详情，右键提交该指针。
- */
-export function makeGitlinkChangeNode(
-  repoPath: string,
-  subFullPath: string,
-  info: { path: string; fromSha: string; toSha: string; fromDisplay: string; toDisplay: string },
-): TreeNode {
-  return {
-    kind: 'gitlink-change',
-    label: info.path,
-    description: `指针变更 ${info.fromDisplay} → ${info.toDisplay}`,
-    tooltip: `${info.path}：父仓库记录 ${info.fromDisplay}，工作区检出 ${info.toDisplay}。右键「提交子模块指针」提交该变更`,
-    icon: 'arrow-both',
-    collapsible: 0,
-    repoPath,
-    subFullPath,
-    submodulePath: info.path,
-    fromSha: info.fromSha,
-    toSha: info.toSha,
-    fromDisplay: info.fromDisplay,
-    toDisplay: info.toDisplay,
-    contextValue: 'gitlink-change',
-  };
-}
-
 export function makeHistoryEntry(repoPath: string, submodulePath: string, entry: PointerChange): TreeNode {
   const arrow = entry.fromSha ? `${entry.fromSha.slice(0, 7)} → ${entry.toSha.slice(0, 7)}` : `引入 ${entry.toSha.slice(0, 7)}`;
   return {
@@ -302,13 +219,9 @@ const KIND_CONTEXT: Partial<Record<TreeNodeKind, string>> = {
   tag: 'branch', // 标签与分支共用 checkout 命令；子模块分支行自带 contextValue='sub-branch'
   submodule: 'submodule',
   'submodule-nested': 'submodule-nested',
-  'changes-group': 'changes-group',
   'sub-branch-group': 'branch-local',
   'sub-remote-group': 'branch-remote',
   'sub-tag-group': 'tag-group',
-  'sub-change-group': 'sub-change-group',
-  'sub-change': 'sub-change',
-  'gitlink-change': 'gitlink-change',
   'pointer-history-root': 'submodule-history',
   'pointer-history-entry': 'submodule-history',
 };

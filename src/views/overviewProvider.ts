@@ -5,10 +5,8 @@ import type { TreeNode } from './treeNodes.js';
 import type { SubmoduleState } from '../git/types.js';
 import {
   makeRepoNode, makeBranchNode, makeSubBranchNode, makeSubmoduleNode, makePointerHistoryRoot, makeHistoryEntry,
-  makeSubChangeGroup, makeSubChangeNode, makeChangesGroupNode, makeGitlinkChangeNode,
 } from './treeNodes.js';
-import { getPointerHistory, getUncommittedChanges, resolveVersion } from '../git/index.js';
-import type { ChangeEntry } from '../git/index.js';
+import { getPointerHistory } from '../git/index.js';
 
 export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
   private _onDidChangeTreeData = new vscode.EventEmitter<TreeNode | undefined>();
@@ -48,22 +46,6 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
         arguments: [node],
       };
     }
-    // 子模块变更文件：点击打开 diff（state 由节点 changeState 直取，避免描述反查）
-    if (node.kind === 'sub-change' && node.subFullPath) {
-      item.command = {
-        title: '打开 diff',
-        command: 'gitManager.openSubmoduleFileDiff',
-        arguments: [node.subFullPath, node.filePath ?? node.label, node.changeState ?? 'unstaged'],
-      };
-    }
-    // gitlink 变更行：点击打开指针详情（showGitlinkDetail 接收 TreeNode）
-    if (node.kind === 'gitlink-change') {
-      item.command = {
-        title: '查看指针详情',
-        command: 'gitManager.showGitlinkDetail',
-        arguments: [node],
-      };
-    }
     // 未初始化子模块：点击即初始化（Feature 4；autoInitSubmodules=false 时的手动入口）
     if ((node.kind === 'submodule' || node.kind === 'submodule-nested') && node.sub && !node.sub.initialized) {
       item.command = {
@@ -89,17 +71,11 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
         const localCount = branches.filter((r) => r.type === 'local-branch').length;
         const remoteCount = branches.filter((r) => r.type === 'remote-branch').length;
         const tagCount = snap.tags.length;
-        // 变更组（父仓库：文件行 + gitlink 行；对称树与子模块同形态）
-        const changes = await getUncommittedChanges(repoPath);
-        const changeGroup = changes.length
-          ? [makeChangesGroupNode(repoPath, changes.length)]
-          : [];
         const subCount = snap.submodules.length;
         return [
           { kind: 'branch-group', label: `本地分支 (${localCount})`, collapsible: 2, repoPath, contextValue: 'branch-local', icon: 'git-branch' },
           { kind: 'remote-group', label: `远程分支 (${remoteCount})`, collapsible: 2, repoPath, contextValue: 'branch-remote', icon: 'cloud' },
           { kind: 'tag-group', label: `标签 (${tagCount})`, collapsible: 1, repoPath, contextValue: 'tag-group', icon: 'tag' },
-          ...changeGroup,
           { kind: 'sub-group', label: `子模块 (${subCount})`, collapsible: 2, repoPath, contextValue: 'sub-group', icon: 'archive' },
         ];
       }
@@ -114,30 +90,6 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
       case 'tag-group':
         return this.store.get(element.repoPath!)?.tags
           .map((r) => makeBranchNode(element.repoPath!, r, false)) ?? [];
-      case 'changes-group': {
-        // 父仓库变更组：文件行 + gitlink 行（gitlink 两侧 SHA 在子模块目录内解析展示名）
-        const repoPath = element.repoPath!;
-        const changes = await getUncommittedChanges(repoPath);
-        const nodes: TreeNode[] = [];
-        for (const c of changes) {
-          if (c.kind === 'file') {
-            nodes.push(makeSubChangeNode(repoPath, repoPath, {
-              path: c.path, state: c.state, renameFrom: c.renameFrom,
-            }));
-          } else {
-            const subFullPath = `${repoPath.replace(/\\/g, '/')}/${c.path}`;
-            const [fromDisplay, toDisplay] = await Promise.all([
-              this.displayFor(subFullPath, c.fromSha ?? ''),
-              this.displayFor(subFullPath, c.toSha ?? ''),
-            ]);
-            nodes.push(makeGitlinkChangeNode(repoPath, subFullPath, {
-              path: c.path, fromSha: c.fromSha ?? '', toSha: c.toSha ?? '',
-              fromDisplay, toDisplay,
-            }));
-          }
-        }
-        return nodes;
-      }
       case 'sub-group':
         return this.store.get(element.repoPath!)?.submodules
           .map((s) => makeSubmoduleNode(s, 0, s.path, element.repoPath)) ?? [];
@@ -153,22 +105,18 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
         if (!sub.initialized || !sub.fullPath) {
           return nested;
         }
-        // 对称分组：本地分支/远程分支/标签/变更/嵌套子模块/指针历史
-        // 分支/标签计数为懒加载缓存值（getSubRefs 首次展开后回写），未展开时显示 (0)
-        const subBranches = sub.branches ?? [];
-        const subLocal = subBranches.filter((r) => r.type === 'local-branch').length;
-        const subRemote = subBranches.filter((r) => r.type === 'remote-branch').length;
-        const subTags = (sub.tags ?? []).length;
+        // 对称分组：本地分支/远程分支/标签/嵌套子模块/指针历史
+        // 分支/标签计数在展开子模块节点时预取（getSubRefs 拉取并回写快照，
+        // 子模块行与下方分组节点同帧渲染，首次展开计数即正确，不再显示 (0)）
+        const refs = await this.subRefsFor(element);
+        const subLocal = refs.branches.filter((r) => r.type === 'local-branch').length;
+        const subRemote = refs.branches.filter((r) => r.type === 'remote-branch').length;
+        const subTags = refs.tags.length;
         const groups: TreeNode[] = [
           { kind: 'sub-branch-group', label: `本地分支 (${subLocal})`, collapsible: 2, repoPath, subFullPath: sub.fullPath, contextValue: 'branch-local', icon: 'git-branch' },
           { kind: 'sub-remote-group', label: `远程分支 (${subRemote})`, collapsible: 2, repoPath, subFullPath: sub.fullPath, contextValue: 'branch-remote', icon: 'cloud' },
           { kind: 'sub-tag-group', label: `标签 (${subTags})`, collapsible: 1, repoPath, subFullPath: sub.fullPath, contextValue: 'tag-group', icon: 'tag' },
         ];
-        // 变更组：展开时实时查询（dirty 标记可能过期），有变更才渲染组节点
-        const changes = await getUncommittedChanges(sub.fullPath);
-        if (changes.length) {
-          groups.push(makeSubChangeGroup(repoPath, sub.fullPath, changes.length));
-        }
         // 指针历史入口（一级与嵌套都有）
         const historyRoot = [makePointerHistoryRoot(repoPath, parentFull)];
         return [...groups, ...nested, ...historyRoot];
@@ -184,14 +132,6 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
       case 'sub-tag-group':
         return this.subRefsFor(element).then((refs) => refs.tags
           .map((r) => makeSubBranchNode(r, false)));
-      case 'sub-change-group': {
-        const changes = await getUncommittedChanges(element.subFullPath!);
-        return changes
-          .filter((c: ChangeEntry) => c.kind === 'file')
-          .map((c: ChangeEntry) => makeSubChangeNode(element.repoPath!, element.subFullPath!, {
-            path: c.path, state: c.state, renameFrom: c.renameFrom,
-          }));
-      }
       case 'pointer-history-root': {
         const entries = await getPointerHistory(element.repoPath!, element.submodulePath!, 20);
         return entries.map((e) => makeHistoryEntry(element.repoPath!, element.submodulePath!, e));
@@ -227,17 +167,6 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
     if (!sub.branches?.length) sub.branches = refs.branches;
     if (!sub.tags?.length) sub.tags = refs.tags;
     return refs;
-  }
-
-  /** SHA 展示名（resolveVersion 单行文本；解析失败回退短 SHA） */
-  private async displayFor(subFullPath: string, sha: string): Promise<string> {
-    if (!sha) return '(无)';
-    try {
-      const v = await resolveVersion(subFullPath, sha);
-      return v.display;
-    } catch {
-      return sha.slice(0, 7);
-    }
   }
 
   /** 本地分支是否为当前 HEAD（远程分支不会匹配分支名，天然排除） */

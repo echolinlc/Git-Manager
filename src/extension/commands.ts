@@ -7,7 +7,7 @@ import {
   initSubmodules,
   initSubmodulesRecursive,
 } from '../git/index.js';
-import { openSubmoduleDiff } from '../scm/diffContent.js';
+import { openSubmoduleDiff, registerDiffContentProvider } from '../scm/diffContent.js';
 import { showGitlinkDetail } from '../scm/gitlinkDetail.js';
 import type { ScmManager } from '../scm/scmManager.js';
 import {
@@ -20,7 +20,6 @@ import type { RollbackPoint, SwitchSubTarget, VersionInfo } from '../git/types.j
 import type { SnapshotStore } from './store.js';
 import type { StatusBar } from './statusBar.js';
 import type { TreeNode } from '../views/treeNodes.js';
-import { commitRepoChanges } from './commitBox.js';
 
 /** 会话级回滚点缓存（repoPath → 最近一次操作的回滚点） */
 export const lastRollbackPoints = new Map<string, RollbackPoint>();
@@ -290,20 +289,7 @@ export function registerCommands(
     await store.refreshAll();
   });
 
-  reg('gitManager.commitPointers', async (...args: unknown[]) => {
-    // gitlink-change 节点：只提交该子模块路径
-    const node = args.find(
-      (a) => typeof a === 'object' && a !== null && 'kind' in (a as object),
-    ) as TreeNode | undefined;
-    if (node?.kind === 'gitlink-change' && node.repoPath && node.submodulePath) {
-      const r = await commitPointerChanges(
-        node.repoPath, [node.submodulePath],
-        `chore: 更新子模块指针 ${node.submodulePath}`,
-      );
-      showResult(r.success ? `已提交 ${r.commitSha?.slice(0, 7)}` : `提交失败: ${r.error}`);
-      await store.refreshAll();
-      return;
-    }
+  reg('gitManager.commitPointers', async (node: TreeNode) => {
     if (!node?.repoPath || !node.snapshot) return;
     const paths = node.snapshot.submodules
       .filter((s) => s.initialized && s.headSha !== s.recordedSha)
@@ -356,18 +342,6 @@ export function registerCommands(
     await showBatchFlow(store.getRepos(), store, statusBar);
   });
 
-  // ---- 仓库提交流程（总览 repo 节点 / 变更组入口） ----
-
-  const commitRepo = (mode: 'all' | 'staged') => async (node: TreeNode) => {
-    const repoPath = node.snapshot?.path ?? node.repoPath;
-    if (!repoPath) return;
-    const repoName = node.snapshot?.name ?? basename(repoPath);
-    await commitRepoChanges(repoPath, repoName, mode);
-    await store.refreshAll();
-  };
-  reg('gitManager.commitRepo', commitRepo('all'));
-  reg('gitManager.commitRepoStaged', commitRepo('staged'));
-
   reg('gitManager.showPointerHistory', async (node: TreeNode) => {
     if (!node.repoPath || !node.sub) return;
     await vscode.commands.executeCommand('gitManager.overview.focus');
@@ -376,24 +350,8 @@ export function registerCommands(
 
   // ---- SCM 子模块命令 ----
 
-  /** 资源状态点击 diff：参数为总览树 sub-change 节点或 SCM 传入的 (subFullPath, filePath, state) */
-  reg('gitManager.openSubmoduleFileDiff', async (...args: unknown[]) => {
-    let subFullPath: string | undefined;
-    let filePath: string | undefined;
-    let state: string;
-    const first = args[0];
-    if (typeof first === 'object' && first !== null && 'subFullPath' in (first as object)) {
-      // 总览树节点：状态由 description 反查
-      const node = first as { subFullPath: string; label: string; description?: string };
-      subFullPath = node.subFullPath;
-      // rename 形式 label（orig → current）取当前路径
-      filePath = node.label.split(' → ').pop() ?? node.label;
-      state = node.description === '已暂存' ? 'staged'
-        : node.description === '未跟踪' ? 'untracked' : 'unstaged';
-    } else {
-      [subFullPath, filePath, state] = args as [string, string, string];
-    }
-    if (typeof subFullPath !== 'string' || typeof filePath !== 'string') return;
+  /** 资源状态点击 diff：参数为 SCM 传入的 (subFullPath, filePath, state) */
+  reg('gitManager.openSubmoduleFileDiff', async (subFullPath: string, filePath: string, state: string) => {
     if (state === 'staged') {
       await openSubmoduleDiff(subFullPath, filePath, { staged: true });
     } else if (state === 'untracked') {
@@ -408,19 +366,8 @@ export function registerCommands(
    * 从 SCM 资源右键菜单参数定位子模块与相对文件路径。
    * 菜单参数签名 (resourceGroup, resourceState)：resourceState.resourceUri 是文件 Uri。
    * 通过文件 Uri 对 ScmManager 已知 subFullPath 做最长前缀匹配（嵌套子模块时取最深处）。
-   * 总览树内联变更节点（Task 4）：TreeNode 携带 subFullPath + label（文件相对路径），
-   * 不依赖 scmManager 的注册表（SCM 视图可能未开启）。
    */
   function locateSubFile(args: unknown[]): { subFullPath: string; filePath: string } | undefined {
-    // 总览树节点路径优先（节点载荷明确，无前缀匹配歧义）
-    const node = args.find(
-      (a) => typeof a === 'object' && a !== null && 'subFullPath' in (a as object) && 'kind' in (a as object),
-    ) as { subFullPath?: string; label?: string } | undefined;
-    if (node?.subFullPath && typeof node.label === 'string') {
-      // rename 形式 label（orig → current）取当前路径
-      const filePath = node.label.split(' → ').pop() ?? node.label;
-      return { subFullPath: node.subFullPath, filePath };
-    }
     const uri = args.find((a) => a instanceof vscode.Uri) as vscode.Uri | undefined;
     if (!uri || !scmManager) return undefined;
     const fsPath = uri.fsPath.replace(/\\/g, '/');
@@ -494,13 +441,7 @@ export function registerCommands(
   });
 
   reg('gitManager.showGitlinkDetail', async (node: TreeNode) => {
-    if (!node.repoPath) return;
-    // gitlink-change 节点：subFullPath 是子模块工作目录、submodulePath 是相对路径
-    if (node.kind === 'gitlink-change' && node.subFullPath) {
-      await showGitlinkDetail(node.repoPath, node.submodulePath ?? node.label, node.subFullPath);
-      return;
-    }
-    if (!node.sub) return;
+    if (!node.repoPath || !node.sub) return;
     await showGitlinkDetail(node.repoPath, node.submodulePath ?? node.sub.path, node.sub.fullPath);
   });
 }
