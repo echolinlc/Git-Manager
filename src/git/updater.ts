@@ -1,7 +1,8 @@
 // src/git/updater.ts
 import { execGit } from './exec.js';
 import { scanSubmodules } from './submoduleScanner.js';
-import type { OperationResult, RollbackPoint, RollbackSub } from './types.js';
+import { initSubmodules } from './submoduleInit.js';
+import type { OperationResult, RollbackPoint, RollbackSub, SubmoduleState } from './types.js';
 
 async function headSha(repoPath: string): Promise<string> {
   return (await execGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim();
@@ -48,6 +49,8 @@ interface UpdateSubOptions {
   recursive: boolean;
   /** 更新后把嵌套锁定到新检出的提交记录（"及锁定"，§8 矩阵 #2） */
   lockNested?: boolean;
+  /** 未初始化子模块自动初始化后再更新（autoInitSubmodules 配置；默认 false 保持跳过） */
+  autoInit?: boolean;
   onProgress?: (message: string) => void;
 }
 
@@ -97,36 +100,64 @@ async function fetchLevel(
   const subs = await scanSubmodules(parent);
   for (const sub of subs) {
     if (!sub.initialized || !sub.headSha) {
+      // autoInit：初始化该子模块后重扫并纳入更新（自动现场保障）
+      if (opts.autoInit) {
+        const r = await initSubmodules(parent, [sub.path]);
+        const failed = r.failed.find((f) => f.path === sub.path);
+        if (failed) {
+          skipped.push({ path: prefix + sub.path, reason: `自动初始化失败: ${failed.reason}` });
+          continue;
+        }
+        const re = await scanSubmodules(parent);
+        const now = re.find((s) => s.path === sub.path);
+        if (!now?.initialized || !now.headSha) {
+          skipped.push({ path: prefix + sub.path, reason: '自动初始化后仍未就绪' });
+          continue;
+        }
+        targets.push(...await fetchOne(now, prefix, opts, skipped, parent));
+        continue;
+      }
       skipped.push({ path: prefix + sub.path, reason: '未初始化' });
       continue;
     }
-    opts.onProgress?.(`fetch ${prefix}${sub.path}`);
-    await execGit(['fetch', 'origin'], { cwd: sub.fullPath });
-    // 跟踪分支：.gitmodules 中 submodule.<path>.branch（用子模块路径匹配 key）
-    const cfg = await execGit(
-      ['config', '--file', '.gitmodules', '--get-regexp', `^submodule\\.${sub.path.replace(/\./g, '\\.')}\\.branch$`],
-      { cwd: parent, allowNonZero: true }
-    );
-    let target: string;
-    if (cfg.exitCode === 0 && cfg.stdout.trim()) {
-      const branch = cfg.stdout.trim().split(/\s+/).pop() ?? '';
-      target = `origin/${branch}`;
-    } else {
-      const sym = await execGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
-        cwd: sub.fullPath, allowNonZero: true,
-      });
-      if (sym.exitCode !== 0) {
-        skipped.push({ path: prefix + sub.path, reason: '无跟踪分支且 origin/HEAD 未设置' });
-        continue;
-      }
-      target = sym.stdout.trim();
+    targets.push(...await fetchOne(sub, prefix, opts, skipped, parent));
+  }
+  return targets;
+}
+
+/** 单个已就绪子模块的 fetch + 目标解析（含递归下探） */
+async function fetchOne(
+  sub: SubmoduleState, prefix: string, opts: UpdateSubOptions,
+  skipped: { path: string; reason: string }[],
+  parent?: string
+): Promise<FetchTarget[]> {
+  const targets: FetchTarget[] = [];
+  opts.onProgress?.(`fetch ${prefix}${sub.path}`);
+  await execGit(['fetch', 'origin'], { cwd: sub.fullPath });
+  // 跟踪分支：.gitmodules 中 submodule.<path>.branch（用子模块路径匹配 key）
+  const cfg = await execGit(
+    ['config', '--file', '.gitmodules', '--get-regexp', `^submodule\\.${sub.path.replace(/\./g, '\\.')}\\.branch$`],
+    { cwd: parent ?? sub.fullPath, allowNonZero: true }
+  );
+  let target: string;
+  if (cfg.exitCode === 0 && cfg.stdout.trim()) {
+    const branch = cfg.stdout.trim().split(/\s+/).pop() ?? '';
+    target = `origin/${branch}`;
+  } else {
+    const sym = await execGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
+      cwd: sub.fullPath, allowNonZero: true,
+    });
+    if (sym.exitCode !== 0) {
+      skipped.push({ path: prefix + sub.path, reason: '无跟踪分支且 origin/HEAD 未设置' });
+      return targets;
     }
-    // 预解析目标为具体 SHA，检出动作推迟到阶段二
-    target = (await execGit(['rev-parse', target], { cwd: sub.fullPath })).stdout.trim();
-    targets.push({ path: prefix + sub.path, fullPath: sub.fullPath, target });
-    if (opts.recursive) {
-      targets.push(...await fetchLevel(sub.fullPath, `${prefix}${sub.path}/`, opts, skipped));
-    }
+    target = sym.stdout.trim();
+  }
+  // 预解析目标为具体 SHA，检出动作推迟到阶段二
+  target = (await execGit(['rev-parse', target], { cwd: sub.fullPath })).stdout.trim();
+  targets.push({ path: prefix + sub.path, fullPath: sub.fullPath, target });
+  if (opts.recursive) {
+    targets.push(...await fetchLevel(sub.fullPath, `${prefix}${sub.path}/`, opts, skipped));
   }
   return targets;
 }

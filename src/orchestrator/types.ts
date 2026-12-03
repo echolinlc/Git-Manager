@@ -127,4 +127,6 @@ export interface SeriesExecutorOptions {
   onProgress?: (current: number, total: number, repoName: string, stage: string) => void;
   /** 返回 true 时取消：当前仓库执行完即停，后续仓库标记 cancelled */
   shouldCancel?: () => boolean;
+  /** 未初始化子模块自动初始化后再参与操作（autoInitSubmodules 配置；默认 false 保持跳过） */
+  autoInit?: boolean;
 }

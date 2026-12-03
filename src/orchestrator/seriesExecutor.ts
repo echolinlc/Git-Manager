@@ -1,7 +1,9 @@
 // src/orchestrator/seriesExecutor.ts
 import { execGit } from '../git/exec.js';
 import { scanSubmodules } from '../git/submoduleScanner.js';
-import { planSwitch, executeSwitch, updateDevLatest, updateSubmodulesLatest, updateSubmodulesLatestAndLock, SubmoduleDirtyError } from '../git/index.js';
+import { initSubmodules } from '../git/submoduleInit.js';
+import { planBatch } from './batchPlanner.js';
+import { planSwitch, executeSwitch, updateDevLatest, updateSubmodulesLatest, SubmoduleDirtyError } from '../git/index.js';
 import type { OperationResult, RollbackPoint, SubmoduleState } from '../git/types.js';
 import type { BatchPlan, RepoBatchPlan, RepoBatchResult, BatchResult, SeriesExecutorOptions } from './types.js';
 import { isVersionOp, isRecursiveOp, hasLock } from './types.js';
@@ -98,6 +100,21 @@ async function executeRepoPlan(
   opts: SeriesExecutorOptions
 ): Promise<RepoBatchResult> {
   if (rp.status !== 'ok') {
+    // autoInit：计划时因未初始化被跳过的仓库先自动初始化再参与（自动现场保障）
+    if (rp.status === 'skip-uninitialized' && opts.autoInit) {
+      const r = await initSubmodules(rp.repoPath);
+      if (!r.failed.length) {
+        const replanned = await planBatch([rp.repoPath], rp.submodulePath, rp.op, {
+          target: rp.submoduleTarget?.ref,
+          targetKind: rp.submoduleTarget?.targetKind,
+          layerTargets: rp.layerTargets,
+        });
+        const retry = replanned.repos.find((x) => x.repoPath === rp.repoPath);
+        if (retry?.status === 'ok') {
+          return executeRepoPlan({ ...retry, repoName: rp.repoName }, opts);
+        }
+      }
+    }
     return { repoPath: rp.repoPath, repoName: rp.repoName, status: 'skipped', error: rp.skipReason };
   }
   // 阶段级进度（checkout/fetch 等细粒度步骤）不经过外部 onProgress——
@@ -127,28 +144,28 @@ async function executeRepoPlan(
       }
     }
 
-    // 子模块操作（§8.2 ②③）
+    // 子模块操作（§8.2 ②③）；autoInit 透传给更新路径（自动现场保障）
     onProgress(`submodule ${rp.op}`);
     let subResult: OperationResult | SubOpResult;
     if (isRecursiveOp(rp.op)) {
       if (isVersionOp(rp.op)) {
-        subResult = await checkoutRecursiveLayers(rp, onProgress);
+        subResult = await checkoutRecursiveLayers(rp, onProgress, opts.autoInit);
       } else {
-        subResult = await updateSubmodulesLatest(rp.repoPath, { recursive: true });
+        subResult = await updateSubmodulesLatest(rp.repoPath, { recursive: true, autoInit: opts.autoInit });
       }
     } else if (hasLock(rp.op)) {
       if (isVersionOp(rp.op)) {
         // version-lock：先检出子模块到目标，再锁定嵌套
-        subResult = await checkoutSubAndLock(rp, onProgress);
+        subResult = await checkoutSubAndLock(rp, onProgress, opts.autoInit);
       } else {
-        subResult = await updateSubmodulesLatestAndLock(rp.repoPath);
+        subResult = await updateSubmodulesLatest(rp.repoPath, { recursive: false, lockNested: true, autoInit: opts.autoInit });
       }
     } else if (isVersionOp(rp.op)) {
       // version 非递归非锁定：仅检出第一层子模块到目标
-      subResult = await checkoutSubOnly(rp, onProgress);
+      subResult = await checkoutSubOnly(rp, onProgress, opts.autoInit);
     } else {
       // latest 非递归非锁定
-      subResult = await updateSubmodulesLatest(rp.repoPath, { recursive: false });
+      subResult = await updateSubmodulesLatest(rp.repoPath, { recursive: false, autoInit: opts.autoInit });
     }
 
     if (!subResult.success) {
@@ -173,10 +190,11 @@ async function executeRepoPlan(
 /** version 非递归非锁定：检出第一层子模块到目标（回滚点在任何检出前捕获） */
 async function checkoutSubOnly(
   rp: RepoBatchPlan,
-  onProgress: (s: string) => void
+  onProgress: (s: string) => void,
+  autoInit?: boolean
 ): Promise<SubOpResult> {
   const rollbackPoint = await capturePoint(rp.repoPath);
-  const sub = await findSub(rp.repoPath, rp.submodulePath);
+  const sub = await findSub(rp.repoPath, rp.submodulePath, autoInit);
   const target = await resolveTarget(sub.fullPath, rp.submoduleTarget!);
   onProgress(`checkout ${rp.submodulePath} → ${rp.submoduleTarget!.ref}`);
   await execGit(['checkout', target], { cwd: sub.fullPath });
@@ -188,17 +206,18 @@ async function checkoutSubOnly(
 /** version-lock：检出第一层 + 嵌套锁定（回滚点在任何检出前捕获） */
 async function checkoutSubAndLock(
   rp: RepoBatchPlan,
-  onProgress: (s: string) => void
+  onProgress: (s: string) => void,
+  autoInit?: boolean
 ): Promise<SubOpResult> {
   const rollbackPoint = await capturePoint(rp.repoPath);
-  const sub = await findSub(rp.repoPath, rp.submodulePath);
+  const sub = await findSub(rp.repoPath, rp.submodulePath, autoInit);
   const target = await resolveTarget(sub.fullPath, rp.submoduleTarget!);
   onProgress(`checkout ${rp.submodulePath} → ${rp.submoduleTarget!.ref}`);
   await execGit(['checkout', target], { cwd: sub.fullPath });
   // 嵌套锁定：递归扫描并把每层检出对齐到父仓库 HEAD 记录的 gitlink
   const synced: string[] = [];
   const skipped: { path: string; reason: string }[] = [];
-  await lockNested(sub.fullPath, rp.submodulePath, synced, skipped);
+  await lockNested(sub.fullPath, rp.submodulePath, synced, skipped, autoInit);
   return {
     success: true, syncedPaths: [rp.submodulePath, ...synced], skipped, rollbackPoint,
   };
@@ -206,30 +225,52 @@ async function checkoutSubAndLock(
 
 async function lockNested(
   parent: string, prefix: string,
-  acc: string[], skip: { path: string; reason: string }[]
+  acc: string[], skip: { path: string; reason: string }[],
+  autoInit?: boolean
 ): Promise<void> {
   const subs = await scanSubmodules(parent);
   for (const s of subs) {
-    if (!s.initialized || !s.headSha) { skip.push({ path: prefix + s.path, reason: '未初始化' }); continue; }
+    if (!s.initialized || !s.headSha) {
+      // autoInit：初始化嵌套层后重扫再锁定（自动现场保障）
+      if (autoInit) {
+        const r = await initSubmodules(parent, [s.path]);
+        const failed = r.failed.find((f) => f.path === s.path);
+        if (failed) { skip.push({ path: prefix + s.path, reason: `自动初始化失败: ${failed.reason}` }); continue; }
+        const re = await scanSubmodules(parent);
+        const now = re.find((x) => x.path === s.path);
+        if (!now?.initialized || !now.headSha) {
+          skip.push({ path: prefix + s.path, reason: '自动初始化后仍未就绪' });
+          continue;
+        }
+        if (now.headSha !== now.recordedSha) {
+          await execGit(['checkout', now.recordedSha], { cwd: now.fullPath });
+          acc.push(prefix + now.path);
+        }
+        await lockNested(now.fullPath, `${prefix}${now.path}/`, acc, skip, true);
+        continue;
+      }
+      skip.push({ path: prefix + s.path, reason: '未初始化' }); continue;
+    }
     if (s.headSha !== s.recordedSha) {
       await execGit(['checkout', s.recordedSha], { cwd: s.fullPath });
       acc.push(prefix + s.path);
     }
-    await lockNested(s.fullPath, `${prefix}${s.path}/`, acc, skip);
+    await lockNested(s.fullPath, `${prefix}${s.path}/`, acc, skip, autoInit);
   }
 }
 
 /** version-recursive：逐层检出（dev 已在①检出 layerTargets[0]；回滚点在任何检出前捕获） */
 async function checkoutRecursiveLayers(
   rp: RepoBatchPlan,
-  onProgress: (s: string) => void
+  onProgress: (s: string) => void,
+  autoInit?: boolean
 ): Promise<SubOpResult> {
   const rollbackPoint = await capturePoint(rp.repoPath);
   const synced: string[] = [];
   const skipped: { path: string; reason: string }[] = [];
   // 从第一层开始逐层检出：每层目标 SHA 在执行时解析（branch 类各仓库解析到各自尖端）
   for (const lt of rp.layerTargets ?? []) {
-    const sub = await findSubByPath(rp.repoPath, lt.path);
+    const sub = await findSubByPath(rp.repoPath, lt.path, autoInit);
     if (!sub || !sub.initialized) { skipped.push({ path: lt.path, reason: '未初始化或不存在' }); continue; }
     const target = await resolveTarget(sub.fullPath, { ref: lt.target, targetKind: lt.targetKind });
     onProgress(`checkout ${lt.path} → ${lt.target}`);
@@ -239,22 +280,34 @@ async function checkoutRecursiveLayers(
   return { success: true, syncedPaths: synced, skipped, rollbackPoint };
 }
 
-async function findSub(repoPath: string, path: string): Promise<SubmoduleState> {
-  const subs = await scanSubmodules(repoPath);
-  const sub = subs.find((s) => s.path === path);
+async function findSub(repoPath: string, path: string, autoInit?: boolean): Promise<SubmoduleState> {
+  let subs = await scanSubmodules(repoPath);
+  let sub = subs.find((s) => s.path === path);
+  // autoInit：目标子模块未初始化时先初始化再取（自动现场保障）
+  if (sub && (!sub.initialized || !sub.headSha) && autoInit) {
+    await initSubmodules(repoPath, [path]);
+    subs = await scanSubmodules(repoPath);
+    sub = subs.find((s) => s.path === path);
+  }
   if (!sub) throw new Error(`submodule ${path} not found in ${repoPath}`);
   return sub;
 }
 
-async function findSubByPath(repoPath: string, path: string): Promise<SubmoduleState | undefined> {
+async function findSubByPath(repoPath: string, path: string, autoInit?: boolean): Promise<SubmoduleState | undefined> {
   // path 可能是多级（softplan/lib）：逐级向下扫
   const parts = path.split('/');
   let current = repoPath;
   let found: SubmoduleState | undefined;
   for (const part of parts) {
-    const subs = await scanSubmodules(current);
+    let subs = await scanSubmodules(current);
     found = subs.find((s) => s.path === part);
-    if (!found) return undefined;
+    // autoInit：中间层或目标层未初始化时先初始化再继续（自动现场保障）
+    if (found && (!found.initialized || !found.headSha) && autoInit) {
+      await initSubmodules(current, [part]);
+      subs = await scanSubmodules(current);
+      found = subs.find((s) => s.path === part);
+    }
+    if (!found || !found.initialized) return undefined;
     current = found.fullPath;
   }
   return found;

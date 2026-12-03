@@ -4,7 +4,8 @@ export { execGit, GitError, setGitLogger, type GitLogger, type GitResult, type E
 export { scanRepo, getHeadState, listBranches, listTags, isDirty } from './repoScanner.js';
 export { scanSubmodules, parseSubmoduleStatus, type ParsedStatusLine } from './submoduleScanner.js';
 export {
-  initSubmodules, submoduleReady, submoduleFullPath, type InitSubmodulesResult,
+  initSubmodules, initSubmodulesRecursive, submoduleReady, submoduleFullPath,
+  type InitSubmodulesResult,
 } from './submoduleInit.js';
 export { buildRefIndex, pickBestTag, type RefIndex } from './refIndex.js';
 export { resolveVersion } from './versionResolver.js';

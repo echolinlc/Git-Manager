@@ -5,6 +5,7 @@ import {
   planSwitch, executeSwitch, updateSubmodulesLatest, commitPointerChanges,
   rollbackToPoint, execGit, resolveVersion, scanSubmodules, GitError,
   initSubmodules,
+  initSubmodulesRecursive,
 } from '../git/index.js';
 import { openSubmoduleDiff } from '../scm/diffContent.js';
 import { showGitlinkDetail } from '../scm/gitlinkDetail.js';
@@ -118,15 +119,31 @@ export function registerCommands(
       void vscode.window.showErrorMessage(`克隆失败: ${stderr.trim() || String(err)}`);
       return;
     }
+    // 自动现场保障：克隆后递归初始化全部子模块并同步到锁定版本（失败不阻断注册，仅提示）
+    let initNote = '';
+    try {
+      const ir = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `初始化子模块: ${name}…` },
+        () => initSubmodulesRecursive(dest),
+      );
+      if (ir.done.length) {
+        initNote = `，已自动初始化 ${ir.done.length} 个子模块并同步到锁定版本`;
+        const failedNote = ir.failed.map((f) => `${f.path}: ${f.reason}`).join('；');
+        if (failedNote) void vscode.window.showWarningMessage(`部分子模块初始化失败: ${failedNote}`);
+      }
+    } catch {
+      // 初始化探测失败（如无子模块的仓库）不阻断克隆结果
+    }
     const cfg = vscode.workspace.getConfiguration('git-manager');
     const current: string[] = cfg.get('repoPaths') ?? [];
     await addRepoPaths([...new Set([...current, dest])], store);
-    void vscode.window.showInformationMessage(`已克隆并添加 ${name}`, '打开').then((pick) => {
+    void vscode.window.showInformationMessage(`已克隆并添加 ${name}${initNote}`, '打开').then((pick) => {
       if (pick === '打开') void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(dest));
     });
   });
 
-  // 初始化子模块（未初始化节点点击 / 右键）：auto-init 配置关闭时的手动入口
+  // 初始化并同步到锁定（未初始化节点点击 / 右键；auto-init 关闭时的手动入口）：
+  // 递归初始化该子模块及其嵌套，并把各层检出拉回父仓库记录的锁定 SHA
   reg('gitManager.initSubmodule', async (node: TreeNode) => {
     if (!node.repoPath || !node.sub) return;
     const sub = node.sub;
@@ -136,13 +153,13 @@ export function registerCommands(
     }
     const repoName = node.snapshot?.name ?? basename(node.repoPath);
     const r = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `初始化子模块: ${sub.path}` },
-      () => initSubmodules(node.repoPath!, [sub.path]),
+      { location: vscode.ProgressLocation.Notification, title: `初始化并同步子模块: ${sub.path}` },
+      () => initSubmodulesRecursive(node.repoPath!),
     );
     const failed = r.failed.map((f) => `${f.path}: ${f.reason}`).join('；');
     showResult(failed
       ? `初始化完成（部分失败）：${failed}`
-      : `${repoName} 子模块 ${sub.path} 已初始化`);
+      : `${repoName} 子模块 ${sub.path} 已初始化并同步到锁定版本`);
     await store.refreshAll();
   });
 
@@ -181,6 +198,7 @@ export function registerCommands(
       { location: vscode.ProgressLocation.Notification, title: `更新子模块: ${repoName}` },
       async () => updateSubmodulesLatest(node.repoPath!, {
         recursive: true,
+        autoInit,
         onProgress: (m) => statusBar.setProgress(`更新子模块: ${m}`),
       }),
     );
@@ -550,9 +568,14 @@ export async function runSwitchFlow(
   if (autoInit && uninitPaths.length) {
     const r = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: '初始化未初始化子模块…' },
-      () => initSubmodules(repoPath),
+      () => initSubmodulesRecursive(repoPath),
     );
     preInit = r.done;
+    if (r.failed.length) {
+      void vscode.window.showWarningMessage(
+        `部分子模块初始化失败: ${r.failed.map((f) => `${f.path}: ${f.reason}`).join('；')}`,
+      );
+    }
     if (preInit.length) {
       plan.targets.forEach((t) => {
         if (!t.initialized && preInit.includes(t.path)) {
@@ -611,7 +634,7 @@ export async function runSwitchFlow(
         if (token.isCancellationRequested) { cancelled = true; clearInterval(timer); }
       }, 100);
       try {
-        return await executeSwitch(plan, { force, onProgress: (m) => statusBar.setProgress(`切换 ${targetRef}: ${m}`) });
+        return await executeSwitch(plan, { force, autoInit, onProgress: (m) => statusBar.setProgress(`切换 ${targetRef}: ${m}`) });
       } catch {
         // 强制覆盖被脏子模块阻断等：按失败结果处理
         return {
@@ -754,7 +777,7 @@ async function showBatchFlow(
     for (const rp of repoPaths) {
       await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: `初始化未初始化子模块…` },
-        () => initSubmodules(rp),
+        () => initSubmodulesRecursive(rp),
       );
     }
   }
@@ -779,6 +802,7 @@ async function showBatchFlow(
     (_p, token) => executeBatchPlans(plans, {
       onProgress: (cur, total, name) => statusBar.setProgress(`批量 (${cur}/${total}) ${name}`),
       shouldCancel: () => token.isCancellationRequested,
+      autoInit,
     }),
   );
   // 6. 汇总（跨全部子模块计划聚合计数）

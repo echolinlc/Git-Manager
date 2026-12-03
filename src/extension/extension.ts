@@ -10,7 +10,7 @@ import { GutterManager } from './gutter.js';
 import { GraphView } from '../views/graphView.js';
 import { ScmManager } from '../scm/scmManager.js';
 import { registerDiffContentProvider } from '../scm/diffContent.js';
-import { setGitLogger } from '../git/index.js';
+import { setGitLogger, initSubmodulesRecursive } from '../git/index.js';
 
 export function activate(context: vscode.ExtensionContext): void {
   const cfg = vscode.workspace.getConfiguration('git-manager');
@@ -26,6 +26,17 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const statusBar = new StatusBar(store);
   statusBar.show();
+
+  // 视图标题黄球徽标（TreeView.badge，VSCode ≥1.54 真实 API）：
+  // TreeItem.badge 不存在于 VS Code API（运行时与 @types/vscode 截至 1.146 均无，
+  // 见 overviewProvider 内注释），行级聚合数放 tooltip，视图级总数放标题徽标。
+  const updateTreeBadge = (): void => {
+    const total = store.totalUncommitted();
+    treeView.badge = total > 0
+      ? { value: total, tooltip: `${total} 项未提交变更（全部管理仓库）` }
+      : undefined;
+  };
+  store.onChange(updateTreeBadge);
 
   // SCM 子模块视图 + gitmgr diff 内容提供器（§5.2）
   const output = vscode.window.createOutputChannel('Git Manager');
@@ -107,6 +118,31 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // 激活全量采集（§4.3）
   void store.refreshAll();
+
+  // 激活后自动初始化子模块（自动现场保障）：
+  // autoInitSubmodules 开启时，对每个管理仓库中存在未初始化子模块的执行
+  // 递归 init + 同步到锁定版本，完成后刷新总览并写输出通道一行汇总。
+  if (cfg.get<boolean>('autoInitSubmodules', true)) {
+    void store.refreshAll().then(async () => {
+      const repos = store.getRepos();
+      let touched = 0;
+      for (const rp of repos) {
+        const snap = store.get(rp);
+        if (!snap?.valid) continue;
+        const hasUninit = (subs: typeof snap.submodules): boolean =>
+          subs.some((s) => !s.initialized) || subs.some((s) => hasUninit(s.nested));
+        if (!hasUninit(snap.submodules)) continue;
+        const r = await initSubmodulesRecursive(rp);
+        if (r.done.length) touched += r.done.length;
+        const failedNote = r.failed.map((f) => `${f.path}: ${f.reason}`).join('；');
+        if (failedNote) output?.appendLine(`[自动初始化] ${rp} 部分失败: ${failedNote}`);
+      }
+      if (touched) {
+        await store.refreshAll();
+        output?.appendLine(`[自动初始化] 已自动初始化 ${touched} 个子模块并同步到锁定版本`);
+      }
+    }).catch(() => undefined);
+  }
 }
 
 export function deactivate(): void {}

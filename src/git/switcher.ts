@@ -3,6 +3,7 @@ import { join } from 'path';
 import { execGit } from './exec.js';
 import { scanSubmodules, parseSubmoduleStatus } from './submoduleScanner.js';
 import { isDirty } from './repoScanner.js';
+import { initSubmodules } from './submoduleInit.js';
 import type {
   RiskItem, RollbackPoint, RollbackSub, SwitchPlan, SwitchSubTarget, OperationResult,
 } from './types.js';
@@ -133,11 +134,38 @@ async function syncRecursive(
   prefix: string,
   force: boolean,
   synced: string[],
-  skipped: { path: string; reason: string }[]
+  skipped: { path: string; reason: string }[],
+  autoInit = false,
 ): Promise<void> {
   const subs = await scanSubmodules(parentPath);
   for (const sub of subs) {
     if (!sub.initialized || !sub.headSha) {
+      // autoInit：初始化该子模块（一级）后重扫并递归同步到锁定（自动现场保障）
+      if (autoInit) {
+        const r = await initSubmodules(parentPath, [sub.path]);
+        const failed = r.failed.find((f) => f.path === sub.path);
+        if (failed) {
+          skipped.push({ path: prefix + sub.path, reason: `自动初始化失败: ${failed.reason}` });
+          continue;
+        }
+        const re = await scanSubmodules(parentPath);
+        const now = re.find((s) => s.path === sub.path);
+        if (!now?.initialized || !now.headSha) {
+          skipped.push({ path: prefix + sub.path, reason: '自动初始化后仍未就绪' });
+          continue;
+        }
+        // 以重扫后的状态继续本子模块的检出与递归（落到下方通用逻辑）
+        if (now.dirty || now.conflict) {
+          if (!force) throw new SubmoduleDirtyError(prefix + now.path);
+          await execGit(['reset', '--hard'], { cwd: now.fullPath });
+        }
+        if (now.headSha !== now.recordedSha) {
+          await execGit(['checkout', now.recordedSha], { cwd: now.fullPath });
+        }
+        synced.push(prefix + now.path);
+        await syncRecursive(now.fullPath, `${prefix}${now.path}/`, force, synced, skipped, true);
+        continue;
+      }
       skipped.push({ path: prefix + sub.path, reason: '未初始化' });
       continue;
     }
@@ -149,12 +177,14 @@ async function syncRecursive(
       await execGit(['checkout', sub.recordedSha], { cwd: sub.fullPath });
     }
     synced.push(prefix + sub.path);
-    await syncRecursive(sub.fullPath, `${prefix}${sub.path}/`, force, synced, skipped);
+    await syncRecursive(sub.fullPath, `${prefix}${sub.path}/`, force, synced, skipped, autoInit);
   }
 }
 
 export interface ExecuteSwitchOptions {
   force: boolean;
+  /** 未初始化子模块自动初始化后再同步（autoInitSubmodules 配置；默认 false 保持跳过） */
+  autoInit?: boolean;
   /** 进度回调（后续视图层接入进度通知） */
   onProgress?: (message: string) => void;
 }
@@ -182,12 +212,33 @@ export async function executeSwitch(
   try {
     opts.onProgress?.(`checkout ${plan.targetRef}`);
     await execGit(['checkout', plan.targetRef], { cwd: plan.repoPath });
-    await syncRecursive(plan.repoPath, '', opts.force, synced, skipped);
+    await syncRecursive(plan.repoPath, '', opts.force, synced, skipped, opts.autoInit ?? false);
+    // 同步后校验（自动现场保障）：递归重扫，任何 initialized 层仍有
+    // headSha !== recordedSha 的记入 skipped（reason=同步后仍不一致）
+    await verifySync(plan.repoPath, '', synced, skipped);
     return { repoPath: plan.repoPath, success: true, syncedPaths: synced, skipped, rollbackPoint };
   } catch (err) {
     return {
       repoPath: plan.repoPath, success: false, syncedPaths: synced, skipped,
       error: String(err), rollbackPoint,
     };
+  }
+}
+
+/** 同步后递归校验：检出与父仓库记录不一致的层记入 skipped */
+async function verifySync(
+  parent: string,
+  prefix: string,
+  synced: string[],
+  skipped: { path: string; reason: string }[],
+): Promise<void> {
+  const subs = await scanSubmodules(parent);
+  for (const s of subs) {
+    if (!s.initialized || !s.headSha) continue;
+    if (s.headSha !== s.recordedSha) {
+      skipped.push({ path: prefix + s.path, reason: '同步后仍不一致' });
+      continue; // 该层未锁定，下探无意义
+    }
+    await verifySync(s.fullPath, `${prefix}${s.path}/`, synced, skipped);
   }
 }
