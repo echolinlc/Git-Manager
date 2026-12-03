@@ -6,6 +6,7 @@ import { tempDir, initRepo, addSubmodule } from '../helpers/repos.js';
 import {
   loadRepoList, saveRepoList, scanDirForRepos, validateRepos,
   collectSubmodulePaths, normalizeRepoPath,
+  isUnderFolders, pickPathsUnderFolders, pruneOutsideInvalid, mergeDiscovered,
 } from '../../src/orchestrator/repoRegistry.js';
 
 describe('repoRegistry', () => {
@@ -80,5 +81,68 @@ describe('repoRegistry', () => {
     // 扫描上层 root（一层递归不含 parent/child），parent 正常发现
     const fromRoot = await scanDirForRepos(root, await collectSubmodulePaths([parent]));
     expect(fromRoot).toContain(parent);
+  });
+});
+
+describe('工作区作用域的仓库列表（跨窗口泄漏修复）', () => {
+  let root: string;
+  let wsA: string;
+  let deva: string;
+  let devb: string;
+
+  beforeAll(() => {
+    root = tempDir();
+    wsA = join(root, 'wsA');
+    mkdirSync(wsA);
+    deva = initRepo(wsA, 'deva');
+    devb = initRepo(wsA, 'devb');
+  });
+
+  it('isUnderFolders：工作区内路径命中（含相等），跨目录路径不命中', () => {
+    expect(isUnderFolders([wsA], deva)).toBe(true);
+    expect(isUnderFolders([wsA.toUpperCase()], deva)).toBe(true); // win32 大小写归一
+    expect(isUnderFolders([join(wsA, 'nested')], deva)).toBe(false);
+    expect(isUnderFolders([join(root, 'other')], deva)).toBe(false);
+    // 前缀相似但不是目录边界（wsA-other）不算子路径
+    expect(isUnderFolders([wsA], `${wsA}-other/repo`)).toBe(false);
+    // 空工作区：任何路径都不在内部
+    expect(isUnderFolders([], deva)).toBe(false);
+  });
+
+  it('pickPathsUnderFolders：只迁移工作区下的路径，跨目录路径被剔除，去重保序', () => {
+    const elsewhere = initRepo(root, 'elsewhere');
+    const global = [deva, elsewhere, devb, deva];
+    const migrated = pickPathsUnderFolders(global, [wsA]);
+    expect(migrated).toEqual([deva, devb]);
+    // 空文件夹（用户刚打开空目录）：什么都不迁移
+    expect(pickPathsUnderFolders(global, [])).toEqual([]);
+  });
+
+  it('pruneOutsideInvalid：仅剔除「工作区外且磁盘失效」的路径', () => {
+    const validOutside = initRepo(root, 'validoutside');
+    const gone = join(root, 'gone');
+    const { kept, removed } = pruneOutsideInvalid(
+      [deva, validOutside, gone],
+      [wsA],
+      (p) => p !== gone,
+    );
+    // 工作区内路径保留（失效由 ⚠ 行提示，不剔除）；工作区外有效保留（手动添加）；
+    // 工作区外失效剔除（历史 Global 泄漏）
+    expect(kept).toEqual([deva, validOutside]);
+    expect(removed).toEqual([gone]);
+    // 空文件夹：磁盘有效的路径也保留（迁移后的工作区外手动添加仓库）
+    const empty = pruneOutsideInvalid([validOutside], [], (p) => p !== validOutside);
+    expect(empty.kept).toEqual([validOutside]);
+    expect(empty.removed).toEqual([]);
+  });
+
+  it('mergeDiscovered：合并去重并剔除子模块目录', async () => {
+    const parent = initRepo(wsA, 'parent');
+    addSubmodule(wsA, parent, 'child', 2);
+    const childDir = join(parent, 'child');
+    const subDirs = await collectSubmodulePaths([parent]);
+    // 发现结果包含父仓库子模块目录：被剔除，父仓库保留，去重保序
+    const merged = mergeDiscovered([deva], [parent, childDir, deva], subDirs);
+    expect(merged).toEqual([deva, parent]);
   });
 });

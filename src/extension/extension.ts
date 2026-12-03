@@ -1,10 +1,17 @@
 // src/extension/extension.ts
 import * as vscode from 'vscode';
 import { basename } from 'path';
+import { existsSync } from 'fs';
 import { SnapshotStore } from './store.js';
 import { OverviewProvider } from '../views/overviewProvider.js';
 import { StatusBar } from './statusBar.js';
-import { registerCommands, autoDiscoverRepos, addRepoPaths, filterOutSubmodulePaths } from './commands.js';
+import {
+  registerCommands, autoDiscoverRepos, addRepoPaths, repoPathsTarget,
+  filterOutSubmodulePaths,
+} from './commands.js';
+import {
+  collectSubmodulePaths, mergeDiscovered, pruneOutsideInvalid, pickPathsUnderFolders,
+} from '../orchestrator/index.js';
 import { registerWatchers } from './watchers.js';
 import { GutterManager } from './gutter.js';
 import { GraphView } from '../views/graphView.js';
@@ -89,6 +96,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   // 仓库列表变更（addRepo/scanWorkspace 修改配置）后重建 watcher；
+  // 工作区作用域配置：仅本窗口/本根目录的值变化才会触发 affectsConfiguration
+  // 对应的读取（cfg.get 已按 WorkspaceFolder → Workspace → Global 解析）。
   // scmMode 切换提示重启（SourceControl 注册不可热重建）
   const cfgListener = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('git-manager.repoPaths')) {
@@ -104,35 +113,51 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(treeView, statusBar, cfgListener, { dispose: () => void store.refreshAll() }, output);
 
-  // 旧配置迁移（Fix：历史上 repoPaths 可能已保存了子模块目录）：
-  // 一次性清理配置中的子模块目录（它们由父仓库管理，不应作为独立仓库出现）。
+  // 旧配置迁移（一次性）：
+  // ① 历史 repoPaths 存在 Global（跨窗口泄漏：A 窗口加的仓库出现在 B 窗口）；
+  //    迁移只把位于当前工作区目录下的路径带入工作区设置（跨目录路径不迁移），
+  //    Global 原值保留不动（其他窗口各自完成同样迁移），此后不再读取 Global。
+  // ② 历史版本会把父仓库的子模块目录也保存进管理列表 → 一并剔除。
   // 与 autoScanWorkspace 无关，激活时总是执行；迁移完成前自动扫描等待其结果，
-  // 避免扫描合并读到未清理配置把子模块目录写回去。
+  // 避免扫描合并读到未迁移配置把跨目录/子模块路径写回去。
   const migrated = migrateRepoPathsConfig(cfg, store, output);
 
   // 自动扫描当前打开文件夹的 git 仓库（Feature 1，内置 Git 扩展行为对齐）：
-  // autoScanWorkspace 开启时激活后自动发现工作区仓库并合并进管理列表。
+  // autoScanWorkspace 开启时激活后自动发现工作区仓库并合并进管理列表
+  // （工作区作用域：空文件夹 → 空列表 + 输出未发现行）。
   // 发现逻辑与 scanWorkspace 共用 autoDiscoverRepos（含子模块目录剔除）。
-  // 合并配置与发现结果后，再按同一子模块目录剔除规则过滤一遍。
   if (cfg.get<boolean>('autoScanWorkspace', true)) {
     void (async () => {
       await migrated;
       const found = await autoDiscoverRepos(store);
-      if (found.length) {
-        const merged = [...new Set([
-          ...(cfg.get<string[]>('repoPaths') ?? []), ...found,
-        ])];
-        const cleaned = await filterOutSubmodulePaths(merged);
-        await addRepoPaths(cleaned, store);
-        output.appendLine(`[自动扫描] 已发现并注册 ${found.length} 个仓库`);
-        if (cleaned.length < merged.length) {
-          output.appendLine(
-            `[自动扫描] 剔除 ${merged.length - cleaned.length} 个子模块目录（它们由父仓库管理）`,
-          );
-        }
+      if (!found.length) {
+        output.appendLine('[自动扫描] 未发现 git 仓库');
+        return;
       }
+      const cfgNow = vscode.workspace.getConfiguration('git-manager');
+      const current: string[] = cfgNow.get('repoPaths') ?? [];
+      const subDirs = await collectSubmodulePaths([...new Set([...current, ...found])]);
+      const merged = mergeDiscovered(current, found, subDirs);
+      await addRepoPaths(merged, store);
+      output.appendLine(`[自动扫描] 已发现并注册 ${found.length} 个仓库`);
     })();
   }
+
+  // 工作区外失效路径清理（一次性，激活时）：手动「添加仓库」可以加入工作区外
+  // 的仓库（显式意图，保留）；但既不在任何工作区目录下、磁盘又失效的路径
+  // 只能是历史遗留（旧 Global 泄漏等），从当前列表移除并输出清理摘要。
+  void (async () => {
+    await migrated;
+    const folders = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [];
+    const current: string[] = cfg.get('repoPaths') ?? [];
+    const { kept, removed } = pruneOutsideInvalid(
+      current, folders, (p) => existsSync(p),
+    );
+    if (removed.length) {
+      await addRepoPaths(kept, store);
+      output.appendLine(`[清理] ${removed.length} 个失效路径已从列表移除`);
+    }
+  })();
 
   // 激活全量采集（§4.3）
   void store.refreshAll();
@@ -166,25 +191,50 @@ export function activate(context: vscode.ExtensionContext): void {
 export function deactivate(): void {}
 
 /**
- * 一次性迁移：清理 repoPaths 配置中的子模块目录（历史版本会把父仓库的子模块
- * 目录也保存进管理列表，导致其与父仓库并列显示为独立仓库）。
- * 配置变化时写回 Global 并输出一行清理摘要；无论是否变化都把清理后的
- * 列表同步进 store（store 构造时用的是未清理配置）。
+ * 一次性迁移（工作区作用域 + 子模块目录清理）：
+ * ① 历史 repoPaths 存在 Global：跨窗口泄漏的根源。仅当工作区设置未保存
+ *    过 repoPaths 时执行——从 Global 列表中挑出位于当前工作区目录下的
+ *    路径写入工作区设置（WorkspaceFolder ?? Workspace），跨目录路径不迁移；
+ *    Global 原值保留（其他窗口各自完成同样迁移），此后不再读取。
+ * ② 历史版本会把父仓库的子模块目录也保存进管理列表：对迁移后（或本就
+ *    存在的）工作区列表执行子模块目录剔除。
+ * 无论是否变化都把最终列表同步进 store（store 构造时用的是未迁移配置）。
  */
 async function migrateRepoPathsConfig(
   cfg: vscode.WorkspaceConfiguration,
   store: SnapshotStore,
   output: vscode.OutputChannel,
 ): Promise<void> {
-  const paths: string[] = cfg.get('repoPaths') ?? [];
-  const cleaned = await filterOutSubmodulePaths(paths);
-  if (cleaned.length !== paths.length) {
-    await cfg.update('repoPaths', cleaned, vscode.ConfigurationTarget.Global);
+  const target = repoPathsTarget();
+  const existing: string[] | undefined = cfg.inspect<string[]>('repoPaths')?.[
+    target === vscode.ConfigurationTarget.WorkspaceFolder
+      ? 'workspaceFolderValue'
+      : 'workspaceValue'
+  ];
+  if (existing === undefined) {
+    // 工作区列表未初始化：从 Global 迁移属于当前工作区的路径（可能是空列表）
+    const globalPaths = cfg.inspect<string[]>('repoPaths')?.globalValue ?? [];
+    const folders = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [];
+    const migrated = pickPathsUnderFolders(globalPaths, folders);
+    const cleaned = await filterOutSubmodulePaths(migrated);
+    await cfg.update('repoPaths', cleaned, target);
+    if (migrated.length !== cleaned.length) {
+      output.appendLine(
+        `[自动清理] 迁移时已移除 ${migrated.length - cleaned.length} 个子模块目录（它们由父仓库管理）`,
+      );
+    }
+    store.setRepos(cleaned);
+    return;
+  }
+  // 工作区列表已存在：仅做子模块目录剔除
+  const cleaned = await filterOutSubmodulePaths(existing);
+  if (cleaned.length !== existing.length) {
+    await cfg.update('repoPaths', cleaned, target);
     output.appendLine(
-      `[自动清理] 已从管理列表移除 ${paths.length - cleaned.length} 个子模块目录（它们由父仓库管理）`,
+      `[自动清理] 已从管理列表移除 ${existing.length - cleaned.length} 个子模块目录（它们由父仓库管理）`,
     );
   }
-  if (cleaned.join('\u0000') !== [...new Set(paths)].join('\u0000')) {
+  if (cleaned.join('\u0000') !== [...new Set(existing)].join('\u0000')) {
     store.setRepos(cleaned);
   }
 }

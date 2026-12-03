@@ -350,7 +350,7 @@
         "git-manager.repoPaths": {
           "type": "array",
           "default": [],
-          "description": "管理的 dev 仓库绝对路径列表"
+          "description": "管理的 dev 仓库绝对路径列表（按工作区保存）"
         },
         "git-manager.debounceMs": {
           "type": "number",

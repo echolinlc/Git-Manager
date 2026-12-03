@@ -5,6 +5,68 @@ import { execGit } from '../git/exec.js';
 import type { RepoSnapshot } from '../git/types.js';
 import { scanRepo } from '../git/repoScanner.js';
 
+/**
+ * 路径 p 是否位于任一 base 目录之下（含与 base 相等，归一化比较）。
+ * 工作区作用域迁移/裁剪的基础判定（对齐原生 Git 扩展：管理列表以当前
+ * 打开文件夹为准）。
+ */
+export function isUnderFolders(folders: string[], p: string): boolean {
+  const np = normalizeRepoPath(p);
+  return folders.some((f) => {
+    const nf = normalizeRepoPath(f).replace(/\/+$/, '');
+    return np === nf || np.startsWith(`${nf}/`);
+  });
+}
+
+/**
+ * 从旧 Global 列表中挑出属于当前工作区的路径（跨目录路径不迁移）。
+ * 历史版本把 repoPaths 存在 Global 导致仓库列表泄漏到所有窗口；
+ * 迁移时只把位于当前工作区目录下的路径带入工作区设置，Global 值保留
+ * 不动（其他窗口各自完成同样迁移），此后不再读取。
+ */
+export function pickPathsUnderFolders(paths: string[], folders: string[]): string[] {
+  if (!folders.length) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of paths) {
+    if (!isUnderFolders(folders, p)) continue;
+    const key = normalizeRepoPath(p);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * 裁剪管理列表：剔除「不在任何工作区目录下 且 磁盘已失效」的路径。
+ * 工作区内的路径一律保留（失效行 ⚠ 用于提示）；工作区外但磁盘有效的
+ * 路径保留（手动「添加仓库」加入的工作区外仓库，显式意图）。
+ * isValid 注入磁盘校验（异步 IO），保持本函数纯（单测覆盖）。
+ */
+export function pruneOutsideInvalid(
+  configured: string[],
+  folders: string[],
+  isValid: (p: string) => boolean,
+): { kept: string[]; removed: string[] } {
+  const kept: string[] = [];
+  const removed: string[] = [];
+  for (const p of configured) {
+    if (!folders.length || isUnderFolders(folders, p) || isValid(p)) kept.push(p);
+    else removed.push(p);
+  }
+  return { kept, removed };
+}
+
+/**
+ * 合并已配置与扫描发现的仓库路径（去重保序），并剔除子模块目录
+ * （subDirs 为 normalizeRepoPath 归一化的绝对路径集合，来自
+ * collectSubmodulePaths）。自动扫描合并与迁移清理共用。
+ */
+export function mergeDiscovered(configured: string[], found: string[], subDirs: Set<string>): string[] {
+  return [...new Set([...configured, ...found])].filter((p) => !subDirs.has(normalizeRepoPath(p)));
+}
+
 /** 仓库列表存取：JSON 文件，字符串数组（绝对路径），去重保序 */
 export function loadRepoList(configPath: string): string[] {
   try {

@@ -12,7 +12,7 @@ import { showGitlinkDetail } from '../scm/gitlinkDetail.js';
 import type { ScmManager } from '../scm/scmManager.js';
 import {
   planBatchMulti, collectVersionCandidates, executeBatchPlans, mergeBatchResults, scanDirForRepos,
-  collectSubmodulePaths, normalizeRepoPath,
+  collectSubmodulePaths, normalizeRepoPath, mergeDiscovered,
   opKindLabel, isVersionOp, isRecursiveOp,
 } from '../orchestrator/index.js';
 import type { LayerTarget } from '../orchestrator/index.js';
@@ -44,7 +44,8 @@ export async function autoDiscoverRepos(store: SnapshotStore): Promise<string[]>
 
 /**
  * 从一批仓库路径中剔除"是其他仓库子模块目录"的路径（归一化比较）。
- * autoDiscoverRepos / 激活自动扫描 / 旧配置迁移共用。
+ * 旧配置迁移 / 激活自动扫描共用；激活自动扫描与 scanWorkspace 的合并走
+ * repoRegistry.mergeDiscovered（同一子模块目录剔除规则）。
  * 传入列表本身也会参与子模块收集（列表内父仓库的 .gitmodules 决定哪些是子模块目录）。
  */
 export async function filterOutSubmodulePaths(paths: string[]): Promise<string[]> {
@@ -54,10 +55,25 @@ export async function filterOutSubmodulePaths(paths: string[]): Promise<string[]
   return unique.filter((p) => !subDirs.has(normalizeRepoPath(p)));
 }
 
+/**
+ * repoPaths 配置写入目标（工作区作用域，对齐原生 Git 扩展行为）：
+ * 仓库列表跟随当前打开的文件夹保存——每个窗口只看到自己的列表，
+ * 不再泄漏到全局配置。单文件夹窗口写 Workspace（落盘该文件夹的
+ * .vscode/settings.json）；多根工作区写第一根的 WorkspaceFolder。
+ * 读取无需指定目标：VSCode 按同样的优先级解析
+ * （WorkspaceFolder → Workspace → Global 兜底）。
+ */
+export function repoPathsTarget(): vscode.ConfigurationTarget {
+  if ((vscode.workspace.workspaceFolders?.length ?? 0) > 1) {
+    return vscode.ConfigurationTarget.WorkspaceFolder;
+  }
+  return vscode.ConfigurationTarget.Workspace;
+}
+
 /** 把仓库路径合并进配置 + store 并刷新（addRepo/scanWorkspace/自动发现共用） */
 export async function addRepoPaths(merged: string[], store: SnapshotStore): Promise<void> {
   const cfg = vscode.workspace.getConfiguration('git-manager');
-  await cfg.update('repoPaths', merged, vscode.ConfigurationTarget.Global);
+  await cfg.update('repoPaths', merged, repoPathsTarget());
   store.setRepos(merged);
   await store.refreshAll();
 }
@@ -99,11 +115,11 @@ export function registerCommands(
     }
     const cfg = vscode.workspace.getConfiguration('git-manager');
     const current: string[] = cfg.get('repoPaths') ?? [];
-    const merged = [...new Set([...current, ...found])];
-    await addRepoPaths(await filterOutSubmodulePaths(merged), store);
+    // 与激活自动扫描共用合并规则：先收集子模块目录，合并去重并剔除
+    const subDirs = await collectSubmodulePaths([...new Set([...current, ...found])]);
+    await addRepoPaths(mergeDiscovered(current, found, subDirs), store);
     void vscode.window.showInformationMessage(`已追加 ${found.length} 个仓库`);
   });
-
   // 从管理列表移除（仓库右键；文件不动）：仅从 repoPaths 配置与 store 中移除
   reg('gitManager.removeRepo', async (node: TreeNode) => {
     const repoPath = node.snapshot?.path ?? node.repoPath;
@@ -117,7 +133,7 @@ export function registerCommands(
     const cfg = vscode.workspace.getConfiguration('git-manager');
     const current: string[] = cfg.get('repoPaths') ?? [];
     const filtered = current.filter((p) => p !== repoPath);
-    await cfg.update('repoPaths', filtered, vscode.ConfigurationTarget.Global);
+    await cfg.update('repoPaths', filtered, repoPathsTarget());
     store.setRepos(filtered);
     await store.refreshAll();
     void vscode.window.showInformationMessage(`已从管理列表移除 ${repoName}`);
