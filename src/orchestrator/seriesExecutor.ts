@@ -150,6 +150,20 @@ async function executeRepoPlan(
     if (isRecursiveOp(rp.op)) {
       if (isVersionOp(rp.op)) {
         subResult = await checkoutRecursiveLayers(rp, onProgress, opts.autoInit);
+        // #8（version-lock-recursive）：矩阵 #8 = 每层检出选定版本
+        // + 更深层按最深处提交记录锁定——选中层链之下递归锁定到
+        // 最深处检出提交记录的 gitlink（#7 只检出、不锁定）
+        if (hasLock(rp.op) && subResult.success) {
+          subResult = await lockBelowDeepestLayer(rp, subResult, opts.autoInit);
+        }
+      } else if (hasLock(rp.op)) {
+        // #6（latest-lock-recursive）：矩阵 #6 = 一级各自远程尖端
+        // + 更深层按各层更新后的提交记录锁定——与 #2 同一执行路径
+        //（lockNested 递归对齐到更新后父 HEAD 记录的 gitlink）。
+        // 不可走 recursive:true（那是 #5，全部层级各自尖端、无锁定）
+        subResult = await updateSubmodulesLatest(rp.repoPath, {
+          recursive: false, lockNested: true, autoInit: opts.autoInit,
+        });
       } else {
         subResult = await updateSubmodulesLatest(rp.repoPath, { recursive: true, autoInit: opts.autoInit });
       }
@@ -278,6 +292,29 @@ async function checkoutRecursiveLayers(
     synced.push(lt.path);
   }
   return { success: true, syncedPaths: synced, skipped, rollbackPoint };
+}
+
+/**
+ * #8 的锁定补步：选中层链之下（最深处已检出层的子树）递归锁定到
+ * 该层检出提交记录的 gitlink（矩阵 #8 "更深层按最深处提交记录锁定"）。
+ * 最深处 = layerTargets 最后一条路径；无嵌套链时为无操作。
+ */
+async function lockBelowDeepestLayer(
+  rp: RepoBatchPlan,
+  prev: SubOpResult,
+  autoInit?: boolean
+): Promise<SubOpResult> {
+  const synced = [...prev.syncedPaths];
+  const skipped = [...prev.skipped];
+  const deepest = rp.layerTargets?.[rp.layerTargets.length - 1];
+  if (!deepest) return { ...prev, syncedPaths: synced, skipped };
+  const deepestSub = await findSubByPath(rp.repoPath, deepest.path, autoInit);
+  if (!deepestSub?.initialized || !deepestSub.fullPath) {
+    return { ...prev, syncedPaths: synced, skipped };
+  }
+  // 最深处检出提交的下层按其记录的 gitlink 检出（与 lockNested 一致的语义）
+  await lockNested(deepestSub.fullPath, `${deepest.path}/`, synced, skipped, autoInit);
+  return { ...prev, syncedPaths: synced, skipped };
 }
 
 async function findSub(repoPath: string, path: string, autoInit?: boolean): Promise<SubmoduleState> {
