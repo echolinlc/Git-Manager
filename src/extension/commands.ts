@@ -232,6 +232,10 @@ export function registerCommands(
   reg('gitManager.updateSubmodulesLatest', async (node: TreeNode) => {
     if (!node.repoPath) return;
     const repoName = node.snapshot?.name ?? node.repoPath.split(/[\\/]/).pop() ?? node.repoPath;
+    // 两个菜单入口：updateSubmodulesLatest（非递归，一级子模块）与
+    // updateSubmodulesLatestRecursive（含嵌套）——node.recursive 标记区分
+    const recursive = (node as TreeNode & { recursive?: boolean }).recursive ?? false;
+    const subPath = node.sub?.path ?? '子模块';
     // autoInitSubmodules 开启时先自动初始化未初始化子模块（Feature 4）
     const autoInit = vscode.workspace.getConfiguration('git-manager').get<boolean>('autoInitSubmodules', true);
     let preInit: string[] = [];
@@ -243,14 +247,16 @@ export function registerCommands(
       preInit = r.done;
     }
     const confirm = await vscode.window.showWarningMessage(
-      `更新 ${repoName} 的子模块到各自远程分支最新？二者之间不保证历史一致性。`,
+      recursive
+        ? `更新 ${repoName} 到最新 + 全部子模块（含嵌套）到各自远程分支最新？二者之间不保证历史一致性。`
+        : `更新 ${repoName} 的子模块（${subPath}，不含嵌套）到其远程分支最新？`,
       { modal: true }, '更新',
     );
     if (confirm !== '更新') return;
     const r = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `更新子模块: ${repoName}` },
       async () => updateSubmodulesLatest(node.repoPath!, {
-        recursive: true,
+        recursive,
         autoInit,
         onProgress: (m) => statusBar.setProgress(`更新子模块: ${m}`),
       }),
@@ -264,6 +270,13 @@ export function registerCommands(
       + skippedNote,
     );
     await store.refreshAll();
+  });
+
+  // 右键"更新子模块到最新(递归)"：同一处理函数，recursive 标记 = true
+  reg('gitManager.updateSubmodulesLatestRecursive', async (node: TreeNode) => {
+    await vscode.commands.executeCommand('gitManager.updateSubmodulesLatest', {
+      ...node, recursive: true,
+    });
   });
 
   reg('gitManager.lockSubmoduleTo', async (node: TreeNode) => {

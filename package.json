@@ -72,6 +72,10 @@
         "title": "更新子模块到最新"
       },
       {
+        "command": "gitManager.updateSubmodulesLatestRecursive",
+        "title": "更新子模块到最新(递归)"
+      },
+      {
         "command": "gitManager.lockSubmoduleTo",
         "title": "锁定子模块到指定版本"
       },
@@ -167,6 +171,11 @@
           "when": "view == gitManager.overview && viewItem == repo"
         },
         {
+          "command": "gitManager.updateSubmodulesLatestRecursive",
+          "group": "1-repo@2",
+          "when": "view == gitManager.overview && viewItem == repo"
+        },
+        {
           "command": "gitManager.commitPointers",
           "group": "1-repo@2",
           "when": "view == gitManager.overview && viewItem == repo"
@@ -218,6 +227,10 @@
         },
         {
           "command": "gitManager.updateSubmodulesLatest",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.updateSubmodulesLatestRecursive",
           "when": "false"
         },
         {
