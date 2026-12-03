@@ -72,3 +72,32 @@ describe('totalUncommitted（状态栏未提交变更总数）', () => {
     expect(store.totalUncommitted()).toBe(3);
   });
 });
+
+describe('refreshAll 并发合并', () => {
+  it('两个同步调用只触发一次采集，双方都等到结果', { timeout: 60000 }, async () => {
+    const root2 = tempDir();
+    const devc = initRepo(root2, 'coalesce-devc');
+    addSubmodule(root2, devc, 'softplan3', 2);
+    const store = new SnapshotStore([devc]);
+    // 同一事件循环内发起两次调用：第二次应复用进行中的采集
+    const [a, b] = await Promise.all([store.refreshAll(), store.refreshAll()]);
+    expect(a).toBeUndefined(); // Promise<void>
+    expect(b).toBeUndefined();
+    expect(store.runCount).toBe(1);
+    expect(store.get(devc)?.valid).toBe(true);
+    // 采集完成后再次调用：应重新执行（合并只针对进行中的）
+    await store.refreshAll();
+    expect(store.runCount).toBe(2);
+  });
+
+  it('并发调用共享同一 promise（即使第一个被 await，第二个仍合并）', { timeout: 60000 }, async () => {
+    const root2 = tempDir();
+    const devd = initRepo(root2, 'coalesce-devd');
+    const store = new SnapshotStore([devd]);
+    const first = store.refreshAll();
+    const second = store.refreshAll(); // 不 await first，直接并发发起
+    await Promise.all([first, second]);
+    expect(store.runCount).toBe(1);
+    expect(store.get(devd)?.valid).toBe(true);
+  });
+});

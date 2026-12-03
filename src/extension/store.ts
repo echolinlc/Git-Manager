@@ -1,5 +1,6 @@
 // src/extension/store.ts
 import { scanRepo, resolveVersion, execGit, buildRefIndex, listBranches, listTags } from '../git/index.js';
+import { resetVersionCache } from '../git/versionResolver.js';
 import type { RepoSnapshot, SubmoduleState, RefInfo } from '../git/types.js';
 import type { RefIndex } from '../git/refIndex.js';
 
@@ -33,13 +34,13 @@ async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<voi
     } catch {
       index = undefined;
     }
-    s.version = await resolveVersion(s.fullPath, s.headSha, index);
+    s.version = await resolveVersion(s.fullPath, s.headSha, index, { maxLevel: 3 });
     const driftTasks: Promise<void>[] = [];
     if (s.headSha !== s.recordedSha) {
       // 漂移：同时解析锁定 SHA 的版本 + 计算相对锁定点的超前/滞后
       // （锁定 SHA 可能不在子模块已 fetch 的历史里，失败则留空）
       driftTasks.push(
-        resolveVersion(s.fullPath, s.recordedSha, index)
+        resolveVersion(s.fullPath, s.recordedSha, index, { maxLevel: 3 })
           .then((v) => { s.lockedVersion = v; })
           .catch(() => undefined),
         execGit(
@@ -54,12 +55,14 @@ async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<voi
       );
     }
     // 相对最新（origin/HEAD 指向的远程跟踪分支尖端）的超前/滞后
-    // 取不到 origin/HEAD 时回退本地默认分支（main/master 任一存在者）
+    // 单次调用完成探测与计数（for-each-ref 探测 origin/HEAD + rev-list
+    // --left-right --count HEAD...origin/HEAD），失败回退 main/master 尖端
     driftTasks.push((async () => {
-      const sym = await execGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
-        cwd: s.fullPath, allowNonZero: true,
-      }).catch(() => ({ exitCode: -1, stdout: '' }));
-      let tipRef = sym.exitCode === 0 ? sym.stdout.trim() : '';
+      const probe = await execGit(
+        ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin/HEAD'],
+        { cwd: s.fullPath, allowNonZero: true },
+      ).catch(() => ({ exitCode: -1, stdout: '' }));
+      let tipRef = probe.exitCode === 0 ? probe.stdout.trim() : '';
       if (!tipRef) {
         const heads = await execGit(
           ['for-each-ref', '--format=%(refname:short)', 'refs/heads/main', 'refs/heads/master'],
@@ -68,16 +71,12 @@ async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<voi
         tipRef = heads.stdout.trim().split('\n')[0]?.trim() ?? '';
       }
       if (!tipRef) return;
-      const tipSha = await execGit(['rev-parse', tipRef], {
-        cwd: s.fullPath, allowNonZero: true,
-      }).catch(() => ({ exitCode: -1, stdout: '' }));
-      if (tipSha.exitCode !== 0) return;
       const ab2 = await execGit(
-        ['rev-list', '--left-right', '--count', `${s.headSha}...${tipSha.stdout.trim()}`],
+        ['rev-list', '--left-right', '--count', `${s.headSha}...${tipRef}`],
         { cwd: s.fullPath, allowNonZero: true },
       ).catch(() => ({ exitCode: -1, stdout: '' }));
       if (ab2.exitCode !== 0) return;
-      // left=headSha 独有（领先最新） tab right=tipSha 独有（落后最新）
+      // left=headSha 独有（领先最新） tab right=tipRef 独有（落后最新）
       const [behind, ahead] = ab2.stdout.trim().split(/\s+/).map(Number);
       if (ahead > 0 || behind > 0) s.aheadBehindLatest = { ahead, behind };
     })());
@@ -105,6 +104,10 @@ export class SnapshotStore {
   private subRefsCache = new Map<string, { branches: RefInfo[]; tags: RefInfo[] }>();
   /** getSubRefs 进行中的请求（subFullPath → promise，防并发重复采集） */
   private subRefsPending = new Map<string, Promise<{ branches: RefInfo[]; tags: RefInfo[] }>>();
+  /** 进行中的全量刷新（并发调用合并到同一 promise） */
+  private refreshInFlight?: Promise<void>;
+  /** runRefreshAll 实际执行次数（测试用：并发调用应只触发一次采集） */
+  runCount = 0;
 
   constructor(private repoPaths: string[]) {}
 
@@ -138,10 +141,28 @@ export class SnapshotStore {
     return total;
   }
 
-  /** 刷新全部仓库；完成后通知监听者（挂接 logChannel 时输出一行耗时摘要） */
+  /**
+   * 刷新全部仓库；完成后通知监听者（挂接 logChannel 时输出一行耗时摘要）。
+   * 合并进行中的刷新：并发调用共享同一次扫描（激活/命令/防抖文件事件
+   * 常在同窗口内叠加，重复全量采集只浪费 CPU）；进行中调用直接复用
+   * 同一 promise，采集完成后清空供下一轮重新执行。
+   */
   async refreshAll(): Promise<void> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = this.runRefreshAll();
+    try {
+      await this.refreshInFlight;
+    } finally {
+      this.refreshInFlight = undefined;
+    }
+  }
+
+  private async runRefreshAll(): Promise<void> {
+    this.runCount++;
     const started = Date.now();
     await Promise.all(this.repoPaths.map((p) => this.refreshOne(p)));
+    // 版本解析缓存失效（快照已重建，旧缓存可能指向过期 ref 状态）
+    resetVersionCache();
     // 子模块分支/标签懒加载缓存失效（快照已重建，引用旧 SubmoduleState 对象）
     this.subRefsCache.clear();
     this.listeners.forEach((fn) => fn());

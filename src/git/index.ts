@@ -8,7 +8,7 @@ export {
   type InitSubmodulesResult,
 } from './submoduleInit.js';
 export { buildRefIndex, pickBestTag, type RefIndex } from './refIndex.js';
-export { resolveVersion } from './versionResolver.js';
+export { resolveVersion, resetVersionCache } from './versionResolver.js';
 export { planSwitch, executeSwitch, SubmoduleDirtyError, type ExecuteSwitchOptions } from './switcher.js';
 export {
   updateDevLatest, updateSubmodulesLatest, updateSubmodulesLatestAndLock,

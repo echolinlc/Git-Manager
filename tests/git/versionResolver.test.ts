@@ -1,11 +1,11 @@
 // tests/git/versionResolver.test.ts
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { join } from 'path';
 import {
   tempDir, initRepo, commitFile, createTag, git, addSubmodule,
 } from '../helpers/repos.js';
 import { buildRefIndex, pickBestTag } from '../../src/git/refIndex.js';
-import { resolveVersion } from '../../src/git/versionResolver.js';
+import { resolveVersion, resetVersionCache } from '../../src/git/versionResolver.js';
 
 describe('pickBestTag（纯函数，设计文档 §7.1 多标签取最高语义化版本）', () => {
   it('语义化版本取最高', () => {
@@ -24,6 +24,10 @@ describe('resolveVersion（真实仓库，五级优先级）', () => {
   let root: string;
   let repo: string;
   let index: Awaited<ReturnType<typeof buildRefIndex>>;
+
+  beforeEach(() => {
+    resetVersionCache(); // 缓存跨用例隔离（repoPath 不同的用例本身不冲突，防御性清理）
+  });
 
   beforeAll(async () => {
     root = tempDir();
@@ -126,5 +130,38 @@ describe('resolveVersion（真实仓库，五级优先级）', () => {
     expect(v.kind).toBe('tag');
     expect(v.display).toContain('v1.10.0'); // 数字感知取最高（v1.10.0 > v1.9.0 > v1.2.0）
     expect(v.tags).toHaveLength(4);
+  });
+
+  it('maxLevel=3：L4 解析降级为裸短 SHA（采集期性能档）', async () => {
+    // ahead 孤儿分支上的非尖端提交：L1/L2/L3 均不命中，maxLevel=3 时不做 branch --contains
+    const root2 = tempDir();
+    const r2 = initRepo(root2, 'lvl3');
+    commitFile(r2, 'a.txt', '1\n', 'c1');
+    git(r2, 'checkout', '--orphan', 'orphan3');
+    git(r2, 'rm', '-rf', '.');
+    commitFile(r2, 'root.txt', 'r\n', 'o-root');
+    commitFile(r2, 'x.txt', 'x\n', 'o-c1');
+    const sha = git(r2, 'rev-parse', 'HEAD~1').trim(); // 非尖端，无标签可达
+    git(r2, 'checkout', 'main');
+    const v = await resolveVersion(r2, sha, undefined, { maxLevel: 3 });
+    expect(v.kind).toBe('raw');
+    expect(v.display).toBe(sha.slice(0, 7));
+    // 对照：默认 maxLevel=4 能定位包含分支
+    const v4 = await resolveVersion(r2, sha);
+    expect(v4.kind).toBe('branch-descendant');
+  });
+
+  it('解析缓存：同参数重复调用命中缓存（结果相同），resetVersionCache 清空', async () => {
+    const root2 = tempDir();
+    const r2 = initRepo(root2, 'cache-test');
+    commitFile(r2, 'a.txt', '1\n', 'c1');
+    createTag(r2, 'v0.1.0');
+    const sha = git(r2, 'rev-parse', 'HEAD').trim();
+    const first = await resolveVersion(r2, sha);
+    const second = await resolveVersion(r2, sha); // 应命中缓存
+    expect(second.display).toBe(first.display);
+    resetVersionCache();
+    const third = await resolveVersion(r2, sha);
+    expect(third.display).toBe(first.display);
   });
 });
