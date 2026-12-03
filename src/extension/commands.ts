@@ -20,6 +20,7 @@ import type { RollbackPoint, SwitchSubTarget, VersionInfo } from '../git/types.j
 import type { SnapshotStore } from './store.js';
 import type { StatusBar } from './statusBar.js';
 import type { TreeNode } from '../views/treeNodes.js';
+import { evaluateHeadTip, type HeadTipCheck } from './lockGuard.js';
 
 /** 会话级回滚点缓存（repoPath → 最近一次操作的回滚点） */
 export const lastRollbackPoints = new Map<string, RollbackPoint>();
@@ -31,6 +32,32 @@ export const lastRollbackPoints = new Map<string, RollbackPoint>();
  * 不剔除会被误注册为独立仓库，父仓库 a 的子模块 b 会与其并列出现）。
  * 返回发现（过滤后）的仓库绝对路径列表；不修改配置与 store。
  */
+/**
+ * 锁定/提交指针前置检查：父仓库 HEAD 必须在分支尖端。
+ * fetch 远程更新远程尖端引用（失败不阻断——用本地已知的远程引用判断），
+ * detached 或落后时返回拒绝原因。
+ */
+async function checkHeadTip(repoPath: string): Promise<HeadTipCheck> {
+  const headName = await execGit(['symbolic-ref', '--short', '-q', 'HEAD'], {
+    cwd: repoPath, allowNonZero: true,
+  }).then((r) => (r.exitCode === 0 ? r.stdout.trim() : undefined));
+  const headSha = (await execGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim();
+  // 远程尖端：优先 tracking 分支；detached 或无 tracking 时 undefined
+  let remoteTipSha: string | undefined;
+  if (headName) {
+    const tracking = await execGit(['rev-parse', '--verify', `${headName}@{upstream}`], {
+      cwd: repoPath, allowNonZero: true,
+    });
+    if (tracking.exitCode === 0) {
+      await execGit(['fetch', headName.split('/')[0]], { cwd: repoPath, allowNonZero: true, timeoutMs: 30000 });
+      remoteTipSha = (await execGit(['rev-parse', `refs/remotes/${headName}@{upstream}`.replace('refs/remotes/refs/remotes/', 'refs/remotes/')], {
+        cwd: repoPath, allowNonZero: true,
+      })).stdout.trim();
+    }
+  }
+  return evaluateHeadTip(headName, headSha, remoteTipSha);
+}
+
 export async function autoDiscoverRepos(store: SnapshotStore): Promise<string[]> {
   const folders = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [];
   const found: string[] = [];
@@ -283,6 +310,12 @@ export function registerCommands(
     if (!node.repoPath || !node.sub) return;
     const sub = node.sub;
     if (!sub.initialized || !sub.fullPath) return;
+    // 锁定前置检查（策略：仅支持分支尖端锁定，防止历史现场被新提交跳过/悬空）
+    const tipCheck = await checkHeadTip(node.repoPath);
+    if (!tipCheck.ok) {
+      void vscode.window.showWarningMessage(`无法锁定：${tipCheck.reason}`, '知道了');
+      return;
+    }
     // 候选在该子模块工作目录内查询（parentPath=fullPath）
     const cands = await collectVersionCandidates([sub.fullPath], '');
     const picked = await vscode.window.showQuickPick(
@@ -304,6 +337,12 @@ export function registerCommands(
 
   reg('gitManager.commitPointers', async (node: TreeNode) => {
     if (!node?.repoPath || !node.snapshot) return;
+    // 提交指针与锁定同一前提：父仓库必须在分支尖端（防止跳过远程提交/悬空提交）
+    const tipCheck = await checkHeadTip(node.repoPath);
+    if (!tipCheck.ok) {
+      void vscode.window.showWarningMessage(`无法提交指针：${tipCheck.reason}`, '知道了');
+      return;
+    }
     const paths = node.snapshot.submodules
       .filter((s) => s.initialized && s.headSha !== s.recordedSha)
       .map((s) => s.path);
