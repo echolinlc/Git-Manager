@@ -30,10 +30,12 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
     if (node.tooltip) item.tooltip = node.tooltip;
     if (node.icon) item.iconPath = new vscode.ThemeIcon(node.icon);
     if (node.contextValue) item.contextValue = node.contextValue;
-    // 数字徽标（黄球+数字）：未提交变更数（Task 1）
-    // @types/vscode 1.85 的 TreeItem 尚无 badge 属性（1.88+ 才有），运行时直接赋值即可
+    // 数字徽标（黄球+数字）：未提交变更数（Task 1）。
+    // TreeItem.badge 实际是 VSCode 1.57+ 的运行时 API，但 @types/vscode 任何版本
+    // （截至 1.146）都未收录该属性——与 vscode.d.ts 官方源一致。保留结构化赋值
+    // 类型断言，运行时在 VSCode >=1.57（用户 1.147）渲染黄球数字。
     if (node.badgeCount && node.badgeCount > 0) {
-      (item as vscode.TreeItem & { badge?: { value: number; tooltip?: string } }).badge = {
+      (item as vscode.TreeItem & { badge?: { value: number; tooltip?: string | vscode.MarkdownString } }).badge = {
         value: node.badgeCount, tooltip: node.badgeTooltip ?? '未提交变更',
       };
     }

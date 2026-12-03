@@ -6,7 +6,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.88.0"
   },
   "main": "./dist/extension.cjs",
   "activationEvents": [
@@ -372,7 +372,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@types/vscode": "1.85.0",
+    "@types/vscode": "^1.88.0",
     "esbuild": "0.21.5",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
