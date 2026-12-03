@@ -52,6 +52,8 @@ export interface SubmoduleState {
   initialized: boolean;
   /** 已初始化时：当前检出 SHA（完整） */
   headSha?: string;
+  /** 已初始化且 HEAD 在分支上时：当前分支名（detached 时 undefined；fillVersions 填充） */
+  headBranch?: string;
   /** 父仓库 HEAD 中记录的 gitlink SHA（未初始化时也有值） */
   recordedSha: string;
   /** 子模块内部有未提交改动 */
@@ -67,9 +69,9 @@ export interface SubmoduleState {
   aheadBehind?: { ahead: number; behind: number };
   /** 相对最新分支（origin/HEAD 指向分支尖端）的超前/滞后提交数（无法确定或不可比较时为 undefined） */
   aheadBehindLatest?: { ahead: number; behind: number };
-  /** 子模块自身的分支列表（fillVersions 填充；总览对称树展示用） */
+  /** 子模块自身的分支列表（懒加载缓存：getSubRefs 首次展开填充） */
   branches?: RefInfo[];
-  /** 子模块自身的标签列表（fillVersions 填充） */
+  /** 子模块自身的标签列表（懒加载缓存：getSubRefs 首次展开填充） */
   tags?: RefInfo[];
 }
 

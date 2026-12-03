@@ -2,8 +2,9 @@
 import * as vscode from 'vscode';
 import type { SnapshotStore } from '../extension/store.js';
 import type { TreeNode } from './treeNodes.js';
+import type { SubmoduleState } from '../git/types.js';
 import {
-  makeRepoNode, makeBranchNode, makeSubmoduleNode, makePointerHistoryRoot, makeHistoryEntry,
+  makeRepoNode, makeBranchNode, makeSubBranchNode, makeSubmoduleNode, makePointerHistoryRoot, makeHistoryEntry,
   makeSubChangeGroup, makeSubChangeNode, makeChangesGroupNode, makeGitlinkChangeNode,
 } from './treeNodes.js';
 import { getPointerHistory, getUncommittedChanges, resolveVersion } from '../git/index.js';
@@ -153,6 +154,7 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
           return nested;
         }
         // 对称分组：本地分支/远程分支/标签/变更/嵌套子模块/指针历史
+        // 分支/标签计数为懒加载缓存值（getSubRefs 首次展开后回写），未展开时显示 (0)
         const subBranches = sub.branches ?? [];
         const subLocal = subBranches.filter((r) => r.type === 'local-branch').length;
         const subRemote = subBranches.filter((r) => r.type === 'remote-branch').length;
@@ -172,16 +174,16 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
         return [...groups, ...nested, ...historyRoot];
       }
       case 'sub-branch-group':
-        return (this.findSub(element)?.branches ?? [])
+        return this.subRefsFor(element).then((refs) => refs.branches
           .filter((r) => r.type === 'local-branch')
-          .map((r) => makeBranchNode(element.repoPath!, r, r.commit === (this.findSub(element)?.headSha ?? '')));
+          .map((r) => makeSubBranchNode(r, r.type === 'local-branch' && r.name === this.findSub(element)?.headBranch)));
       case 'sub-remote-group':
-        return (this.findSub(element)?.branches ?? [])
+        return this.subRefsFor(element).then((refs) => refs.branches
           .filter((r) => r.type === 'remote-branch')
-          .map((r) => makeBranchNode(element.repoPath!, r, false));
+          .map((r) => makeSubBranchNode(r, false)));
       case 'sub-tag-group':
-        return (this.findSub(element)?.tags ?? [])
-          .map((r) => makeBranchNode(element.repoPath!, r, false));
+        return this.subRefsFor(element).then((refs) => refs.tags
+          .map((r) => makeSubBranchNode(r, false)));
       case 'sub-change-group': {
         const changes = await getUncommittedChanges(element.subFullPath!);
         return changes
@@ -199,16 +201,32 @@ export class OverviewProvider implements vscode.TreeDataProvider<TreeNode> {
     }
   }
 
-  /** 子模块组内按 fullPath 匹配到的 SubmoduleState（对称分支/标签组取数用） */
-  private findSub(element: TreeNode): { branches?: RefInfoList; tags?: RefInfoList; headSha?: string } | undefined {
+  /** 子模块组内按 fullPath 匹配到的 SubmoduleState（对称分支/标签组取数用；递归搜索嵌套任意深度） */
+  private findSub(element: TreeNode): SubmoduleState | undefined {
     const snap = this.store.get(element.repoPath!);
-    for (const s of snap?.submodules ?? []) {
-      if (s.fullPath === element.subFullPath) return s;
-      for (const n of s.nested) {
-        if (n.fullPath === element.subFullPath) return n;
+    const target = element.subFullPath;
+    if (!target) return undefined;
+    const norm = (p?: string) => p?.replace(/\\/g, '/');
+    const walk = (subs: SubmoduleState[]): SubmoduleState | undefined => {
+      for (const s of subs) {
+        if (norm(s.fullPath) === norm(target)) return s;
+        const hit = walk(s.nested);
+        if (hit) return hit;
       }
-    }
-    return undefined;
+      return undefined;
+    };
+    return walk(snap?.submodules ?? []);
+  }
+
+  /** 子模块分支/标签懒加载取数（store.getSubRefs 缓存；结果回写 SubmoduleState 供分组计数使用） */
+  private async subRefsFor(element: TreeNode): Promise<{ branches: RefInfoList; tags: RefInfoList }> {
+    const sub = this.findSub(element);
+    if (!sub?.fullPath) return { branches: [], tags: [] };
+    const refs = await this.store.getSubRefs(sub.fullPath);
+    // 回写到快照内的 SubmoduleState：分组计数（本地/远程/标签 N）在下次展开时正确
+    if (!sub.branches?.length) sub.branches = refs.branches;
+    if (!sub.tags?.length) sub.tags = refs.tags;
+    return refs;
   }
 
   /** SHA 展示名（resolveVersion 单行文本；解析失败回退短 SHA） */

@@ -1,6 +1,7 @@
 // src/extension/store.ts
-import { scanRepo, resolveVersion, execGit, listBranches, listTags } from '../git/index.js';
-import type { RepoSnapshot, SubmoduleState } from '../git/types.js';
+import { scanRepo, resolveVersion, execGit, buildRefIndex, listBranches, listTags } from '../git/index.js';
+import type { RepoSnapshot, SubmoduleState, RefInfo } from '../git/types.js';
+import type { RefIndex } from '../git/refIndex.js';
 
 /** 防抖器：窗口内多次触发只执行最后一次（§4.3 防抖刷新） */
 export function createDebouncer(windowMs: number, fn: () => void): () => void {
@@ -11,60 +12,78 @@ export function createDebouncer(windowMs: number, fn: () => void): () => void {
   };
 }
 
-/** 递归填充子模块 version（§7.3：首屏只解析当前检出 SHA） */
+/**
+ * 递归填充子模块 version（§7.3：首屏只解析当前检出 SHA）。
+ * 性能：每个子模块构建一次 RefIndex（供 version/lockedVersion 两个解析共用）；
+ * 全部子模块及各子模块内部的解析步骤并行（Promise.all）；
+ * 分支/标签列表不在采集期拉取（懒加载，getSubRefs 首次展开填充）。
+ */
 async function fillVersions(parent: string, subs: SubmoduleState[]): Promise<void> {
   await Promise.all(subs.map(async (s) => {
     if (!s.initialized || !s.headSha) return;
-    s.version = await resolveVersion(s.fullPath, s.headSha);
-    // 子模块自身分支/标签（总览对称树用；失败留空不阻断快照）
-    const [sBranches, sTags] = await Promise.all([
-      listBranches(s.fullPath).catch(() => []),
-      listTags(s.fullPath).catch(() => []),
-    ]);
-    s.branches = sBranches;
-    s.tags = sTags;
+    // HEAD 分支名（detached 时 undefined）；与 aheadBehind 计算无依赖，先行并行发起
+    const headBranchTask = execGit(['symbolic-ref', '--short', 'HEAD'], {
+      cwd: s.fullPath, allowNonZero: true,
+    }).then((r) => r.exitCode === 0 ? r.stdout.trim() : undefined)
+      .catch(() => undefined);
+    // 一次 RefIndex 供 version + lockedVersion 两级解析共用（省 2 次 for-each-ref）
+    let index: RefIndex | undefined;
+    try {
+      index = await buildRefIndex(s.fullPath);
+    } catch {
+      index = undefined;
+    }
+    s.version = await resolveVersion(s.fullPath, s.headSha, index);
+    const driftTasks: Promise<void>[] = [];
     if (s.headSha !== s.recordedSha) {
       // 漂移：同时解析锁定 SHA 的版本 + 计算相对锁定点的超前/滞后
       // （锁定 SHA 可能不在子模块已 fetch 的历史里，失败则留空）
-      s.lockedVersion = await resolveVersion(s.fullPath, s.recordedSha);
-      const ab = await execGit(
-        ['rev-list', '--left-right', '--count', `${s.recordedSha}...${s.headSha}`],
-        { cwd: s.fullPath, allowNonZero: true },
+      driftTasks.push(
+        resolveVersion(s.fullPath, s.recordedSha, index)
+          .then((v) => { s.lockedVersion = v; })
+          .catch(() => undefined),
+        execGit(
+          ['rev-list', '--left-right', '--count', `${s.recordedSha}...${s.headSha}`],
+          { cwd: s.fullPath, allowNonZero: true },
+        ).then((ab) => {
+          if (ab.exitCode !== 0) return;
+          // left=recordedSha 独有提交（滞后） tab right=headSha 独有提交（超前）
+          const [behind, ahead] = ab.stdout.trim().split(/\s+/).map(Number);
+          if (ahead > 0 || behind > 0) s.aheadBehind = { ahead, behind };
+        }).catch(() => undefined),
       );
-      if (ab.exitCode === 0) {
-        // left=recordedSha 独有提交（滞后） tab right=headSha 独有提交（超前）
-        const [behind, ahead] = ab.stdout.trim().split(/\s+/).map(Number);
-        if (ahead > 0 || behind > 0) s.aheadBehind = { ahead, behind };
-      }
     }
     // 相对最新（origin/HEAD 指向的远程跟踪分支尖端）的超前/滞后
     // 取不到 origin/HEAD 时回退本地默认分支（main/master 任一存在者）
-    const sym = await execGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
-      cwd: s.fullPath, allowNonZero: true,
-    });
-    let tipRef = sym.exitCode === 0 ? sym.stdout.trim() : '';
-    if (!tipRef) {
-      const heads = await execGit(
-        ['for-each-ref', '--format=%(refname:short)', 'refs/heads/main', 'refs/heads/master'],
-        { cwd: s.fullPath, allowNonZero: true },
-      );
-      tipRef = heads.stdout.trim().split('\n')[0]?.trim() ?? '';
-    }
-    if (tipRef) {
-      const tipSha = await execGit(['rev-parse', tipRef], { cwd: s.fullPath, allowNonZero: true });
-      if (tipSha.exitCode === 0) {
-        const ab2 = await execGit(
-          ['rev-list', '--left-right', '--count', `${s.headSha}...${tipSha.stdout.trim()}`],
+    driftTasks.push((async () => {
+      const sym = await execGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
+        cwd: s.fullPath, allowNonZero: true,
+      }).catch(() => ({ exitCode: -1, stdout: '' }));
+      let tipRef = sym.exitCode === 0 ? sym.stdout.trim() : '';
+      if (!tipRef) {
+        const heads = await execGit(
+          ['for-each-ref', '--format=%(refname:short)', 'refs/heads/main', 'refs/heads/master'],
           { cwd: s.fullPath, allowNonZero: true },
-        );
-        if (ab2.exitCode === 0) {
-          // left=headSha 独有（领先最新） tab right=tipSha 独有（落后最新）
-          const [behind, ahead] = ab2.stdout.trim().split(/\s+/).map(Number);
-          if (ahead > 0 || behind > 0) s.aheadBehindLatest = { ahead, behind };
-        }
+        ).catch(() => ({ exitCode: -1, stdout: '' }));
+        tipRef = heads.stdout.trim().split('\n')[0]?.trim() ?? '';
       }
-    }
-    await fillVersions(s.fullPath, s.nested);
+      if (!tipRef) return;
+      const tipSha = await execGit(['rev-parse', tipRef], {
+        cwd: s.fullPath, allowNonZero: true,
+      }).catch(() => ({ exitCode: -1, stdout: '' }));
+      if (tipSha.exitCode !== 0) return;
+      const ab2 = await execGit(
+        ['rev-list', '--left-right', '--count', `${s.headSha}...${tipSha.stdout.trim()}`],
+        { cwd: s.fullPath, allowNonZero: true },
+      ).catch(() => ({ exitCode: -1, stdout: '' }));
+      if (ab2.exitCode !== 0) return;
+      // left=headSha 独有（领先最新） tab right=tipSha 独有（落后最新）
+      const [behind, ahead] = ab2.stdout.trim().split(/\s+/).map(Number);
+      if (ahead > 0 || behind > 0) s.aheadBehindLatest = { ahead, behind };
+    })());
+    // 各步骤并行 + 嵌套子模块递归并行
+    await Promise.all([...driftTasks, fillVersions(s.fullPath, s.nested)]);
+    s.headBranch = await headBranchTask;
   }));
 }
 
@@ -80,6 +99,12 @@ function countDirty(subs: SubmoduleState[]): number {
 export class SnapshotStore {
   private snapshots = new Map<string, RepoSnapshot>();
   private listeners = new Set<() => void>();
+  /** 输出通道（可选；挂接后 refreshAll 完成时写一行 `[采集] …` 耗时摘要） */
+  logChannel?: { appendLine(line: string): void };
+  /** 子模块分支/标签懒加载缓存（subFullPath 归一化 → refs；刷新清空） */
+  private subRefsCache = new Map<string, { branches: RefInfo[]; tags: RefInfo[] }>();
+  /** getSubRefs 进行中的请求（subFullPath → promise，防并发重复采集） */
+  private subRefsPending = new Map<string, Promise<{ branches: RefInfo[]; tags: RefInfo[] }>>();
 
   constructor(private repoPaths: string[]) {}
 
@@ -113,10 +138,49 @@ export class SnapshotStore {
     return total;
   }
 
-  /** 刷新全部仓库；完成后通知监听者 */
+  /** 刷新全部仓库；完成后通知监听者（挂接 logChannel 时输出一行耗时摘要） */
   async refreshAll(): Promise<void> {
+    const started = Date.now();
     await Promise.all(this.repoPaths.map((p) => this.refreshOne(p)));
+    // 子模块分支/标签懒加载缓存失效（快照已重建，引用旧 SubmoduleState 对象）
+    this.subRefsCache.clear();
     this.listeners.forEach((fn) => fn());
+    if (this.logChannel) {
+      const ms = Date.now() - started;
+      let subs = 0;
+      const countSubs = (list: SubmoduleState[]): number =>
+        list.reduce((n, s) => n + 1 + countSubs(s.nested), 0);
+      for (const p of this.getRepos()) {
+        const snap = this.get(p);
+        if (snap?.valid) subs += countSubs(snap.submodules);
+      }
+      this.logChannel.appendLine(`[采集] ${this.getRepos().length} 仓库, ${subs} 子模块, 耗时 ${ms}ms`);
+    }
+  }
+
+  /**
+   * 子模块分支/标签懒加载（sub-branch-group / sub-remote-group / sub-tag-group
+   * 展开时调用）：首次拉取该子模块工作目录的分支与标签并缓存；
+   * 并发展开合并为同一请求；刷新后缓存失效重新拉取。
+   */
+  async getSubRefs(subFullPath: string): Promise<{ branches: RefInfo[]; tags: RefInfo[] }> {
+    const key = subFullPath.replace(/\\/g, '/').toLowerCase();
+    const cached = this.subRefsCache.get(key);
+    if (cached) return cached;
+    const pending = this.subRefsPending.get(key);
+    if (pending) return pending;
+    const task = (async () => {
+      const [branches, tags] = await Promise.all([
+        listBranches(subFullPath).catch(() => [] as RefInfo[]),
+        listTags(subFullPath).catch(() => [] as RefInfo[]),
+      ]);
+      const result = { branches, tags };
+      this.subRefsCache.set(key, result);
+      this.subRefsPending.delete(key);
+      return result;
+    })();
+    this.subRefsPending.set(key, task);
+    return task;
   }
 
   private async refreshOne(repoPath: string): Promise<void> {

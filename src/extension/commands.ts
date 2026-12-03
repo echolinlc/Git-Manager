@@ -42,6 +42,18 @@ export async function autoDiscoverRepos(store: SnapshotStore): Promise<string[]>
   return found.filter((p) => !subDirs.has(normalizeRepoPath(p)));
 }
 
+/**
+ * 从一批仓库路径中剔除"是其他仓库子模块目录"的路径（归一化比较）。
+ * autoDiscoverRepos / 激活自动扫描 / 旧配置迁移共用。
+ * 传入列表本身也会参与子模块收集（列表内父仓库的 .gitmodules 决定哪些是子模块目录）。
+ */
+export async function filterOutSubmodulePaths(paths: string[]): Promise<string[]> {
+  const unique = [...new Set(paths)];
+  if (!unique.length) return [];
+  const subDirs = await collectSubmodulePaths(unique);
+  return unique.filter((p) => !subDirs.has(normalizeRepoPath(p)));
+}
+
 /** 把仓库路径合并进配置 + store 并刷新（addRepo/scanWorkspace/自动发现共用） */
 export async function addRepoPaths(merged: string[], store: SnapshotStore): Promise<void> {
   const cfg = vscode.workspace.getConfiguration('git-manager');
@@ -88,8 +100,27 @@ export function registerCommands(
     const cfg = vscode.workspace.getConfiguration('git-manager');
     const current: string[] = cfg.get('repoPaths') ?? [];
     const merged = [...new Set([...current, ...found])];
-    await addRepoPaths(merged, store);
+    await addRepoPaths(await filterOutSubmodulePaths(merged), store);
     void vscode.window.showInformationMessage(`已追加 ${found.length} 个仓库`);
+  });
+
+  // 从管理列表移除（仓库右键；文件不动）：仅从 repoPaths 配置与 store 中移除
+  reg('gitManager.removeRepo', async (node: TreeNode) => {
+    const repoPath = node.snapshot?.path ?? node.repoPath;
+    if (!repoPath) return;
+    const repoName = node.snapshot?.name ?? repoPath.split(/[\\/]/).pop() ?? repoPath;
+    const confirm = await vscode.window.showWarningMessage(
+      `从管理列表移除 ${repoName}？（仓库文件与磁盘内容不受影响）`,
+      { modal: true }, '移除',
+    );
+    if (confirm !== '移除') return;
+    const cfg = vscode.workspace.getConfiguration('git-manager');
+    const current: string[] = cfg.get('repoPaths') ?? [];
+    const filtered = current.filter((p) => p !== repoPath);
+    await cfg.update('repoPaths', filtered, vscode.ConfigurationTarget.Global);
+    store.setRepos(filtered);
+    await store.refreshAll();
+    void vscode.window.showInformationMessage(`已从管理列表移除 ${repoName}`);
   });
 
   // 仓库克隆（＋ 按钮同位）：输入 URL → 选目标目录 → git clone → 注册到管理列表
@@ -164,7 +195,14 @@ export function registerCommands(
   });
 
   reg('gitManager.checkoutRef', async (node: TreeNode) => {
-    if (!node.repoPath || !node.ref) return;
+    if (!node.ref) return;
+    // 子模块分支/标签行（subFullPath 指向子模块工作目录）：
+    // 切换在该子模块目录内执行，不影响父仓库 HEAD
+    if (node.subFullPath) {
+      await runSwitchFlow(node.subFullPath, node.ref.name, store, statusBar, scmManager);
+      return;
+    }
+    if (!node.repoPath) return;
     await runSwitchFlow(node.repoPath, node.ref.name, store, statusBar, scmManager);
   });
 

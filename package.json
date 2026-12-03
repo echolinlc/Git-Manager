@@ -60,6 +60,10 @@
         "title": "切换到该分支/标签"
       },
       {
+        "command": "gitManager.removeRepo",
+        "title": "从列表移除"
+      },
+      {
         "command": "gitManager.switchToCommit",
         "title": "切换到此提交并同步子模块"
       },
@@ -172,6 +176,11 @@
           "when": "view == gitManager.overview && viewItem == branch"
         },
         {
+          "command": "gitManager.checkoutRef",
+          "group": "1-branch@1",
+          "when": "view == gitManager.overview && viewItem == sub-branch"
+        },
+        {
           "command": "gitManager.updateSubmodulesLatest",
           "group": "1-repo@1",
           "when": "view == gitManager.overview && viewItem == repo"
@@ -184,6 +193,11 @@
         {
           "command": "gitManager.rollbackRepo",
           "group": "1-repo@3",
+          "when": "view == gitManager.overview && viewItem == repo"
+        },
+        {
+          "command": "gitManager.removeRepo",
+          "group": "1-repo@4",
           "when": "view == gitManager.overview && viewItem == repo"
         },
         {
@@ -250,6 +264,10 @@
       "commandPalette": [
         {
           "command": "gitManager.checkoutRef",
+          "when": "false"
+        },
+        {
+          "command": "gitManager.removeRepo",
           "when": "false"
         },
         {

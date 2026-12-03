@@ -98,6 +98,24 @@ export function makeTagNode(repoPath: string, ref: RefInfo): TreeNode {
   return makeBranchNode(repoPath, ref, false);
 }
 
+/**
+ * 子模块分支/标签行（总览对称树 sub-*-group 子节点）：
+ * label = ref 名（不带版本解析后缀——版本展示属父仓库行/子模块节点行）；
+ * description = 当前分支时「← 当前」；contextValue = 'sub-branch'，
+ * 右键「切换到该分支/标签」在子模块工作目录内检出（checkoutRef 按 subFullPath 分派）。
+ */
+export function makeSubBranchNode(ref: RefInfo, isCurrent: boolean): TreeNode {
+  return {
+    kind: ref.type === 'tag' ? 'tag' : 'branch',
+    label: ref.name,
+    description: isCurrent ? '← 当前' : undefined,
+    icon: ref.type === 'tag' ? 'tag' : isCurrent ? 'circle-filled' : 'git-branch',
+    collapsible: 0,
+    ref,
+    contextValue: 'sub-branch',
+  };
+}
+
 /** 分组节点（本地/远程分支组、标签组、子模块组） */
 export function makeGroupNode(
   kind: Extract<TreeNodeKind, 'branch-group' | 'remote-group' | 'tag-group' | 'sub-group'>,
@@ -281,7 +299,7 @@ export function makeHistoryEntry(repoPath: string, submodulePath: string, entry:
 const KIND_CONTEXT: Partial<Record<TreeNodeKind, string>> = {
   repo: 'repo',
   branch: 'branch',
-  tag: 'branch', // 标签与分支共用 checkout 命令
+  tag: 'branch', // 标签与分支共用 checkout 命令；子模块分支行自带 contextValue='sub-branch'
   submodule: 'submodule',
   'submodule-nested': 'submodule-nested',
   'changes-group': 'changes-group',
