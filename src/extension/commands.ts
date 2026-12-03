@@ -16,7 +16,7 @@ import {
   opKindLabel, isVersionOp, isRecursiveOp,
 } from '../orchestrator/index.js';
 import type { LayerTarget } from '../orchestrator/index.js';
-import type { RollbackPoint, SwitchSubTarget, VersionInfo } from '../git/types.js';
+import type { RollbackPoint, SwitchSubTarget, SwitchPlan, VersionInfo } from '../git/types.js';
 import type { SnapshotStore } from './store.js';
 import type { StatusBar } from './statusBar.js';
 import type { TreeNode } from '../views/treeNodes.js';
@@ -34,25 +34,26 @@ export const lastRollbackPoints = new Map<string, RollbackPoint>();
  */
 /**
  * 锁定/提交指针前置检查：父仓库 HEAD 必须在分支尖端。
- * fetch 远程更新远程尖端引用（失败不阻断——用本地已知的远程引用判断），
- * detached 或落后时返回拒绝原因。
+ * 用本地已知的远程引用（tracking 分支的 refs/remotes 缓存值，可能滞后于远程
+ * 实际尖端——对安全护栏足够）判断，不做网络 fetch（fetch 曾阻塞锁定/提交
+ * 对话框最多 30 秒）；detached 或落后时返回拒绝原因。
  */
 async function checkHeadTip(repoPath: string): Promise<HeadTipCheck> {
   const headName = await execGit(['symbolic-ref', '--short', '-q', 'HEAD'], {
     cwd: repoPath, allowNonZero: true,
   }).then((r) => (r.exitCode === 0 ? r.stdout.trim() : undefined));
   const headSha = (await execGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim();
-  // 远程尖端：优先 tracking 分支；detached 或无 tracking 时 undefined
+  // 远程尖端：tracking 分支的本地缓存引用；detached 或无 tracking 时 undefined
   let remoteTipSha: string | undefined;
   if (headName) {
     const tracking = await execGit(['rev-parse', '--verify', `${headName}@{upstream}`], {
       cwd: repoPath, allowNonZero: true,
     });
     if (tracking.exitCode === 0) {
-      await execGit(['fetch', headName.split('/')[0]], { cwd: repoPath, allowNonZero: true, timeoutMs: 30000 });
-      remoteTipSha = (await execGit(['rev-parse', `refs/remotes/${headName}@{upstream}`.replace('refs/remotes/refs/remotes/', 'refs/remotes/')], {
+      const tip = await execGit(['rev-parse', tracking.stdout.trim()], {
         cwd: repoPath, allowNonZero: true,
-      })).stdout.trim();
+      });
+      if (tip.exitCode === 0) remoteTipSha = tip.stdout.trim();
     }
   }
   return evaluateHeadTip(headName, headSha, remoteTipSha);
@@ -603,14 +604,36 @@ export async function runSwitchFlow(
   statusBar: StatusBar,
   scmManager?: ScmManager,
 ): Promise<void> {
-  const plan = await planSwitch(repoPath, targetRef);
+  // 即时反馈：预检（rev-parse + 脏检查 + 逐子模块 status/ls-tree，冷盘可达秒级）
+  // 包在通知进度里——点击后通知立即出现，分析在进度内完成，无"点击后无反应"窗口
+  const plan = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `正在分析切换计划 → ${targetRef}…` },
+    () => planSwitch(repoPath, targetRef),
+  );
   if (plan.risks.some((r) => r.kind === 'missing-ref')) {
     void vscode.window.showErrorMessage(plan.risks[0].message);
     return;
   }
-  // autoInitSubmodules 开启时先自动初始化未初始化子模块（Feature 4），再继续切换
   const autoInit = vscode.workspace.getConfiguration('git-manager').get<boolean>('autoInitSubmodules', true);
   const uninitPaths = plan.targets.filter((t) => !t.initialized).map((t) => t.path);
+  // 确认框描述构建（逐子模块版本解析 + 嵌套展开，可能较慢）：同样包进进度通知
+  const detail = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: '正在生成确认信息…' },
+    () => buildSwitchDetail(repoPath, targetRef, plan, store),
+  );
+  const hasForceable = plan.risks.some((r) => r.forceable);
+  const buttons = ['切换', ...(hasForceable ? ['强制覆盖切换'] : [])];
+  const picked = await vscode.window.showWarningMessage('确认切换？', { modal: true, detail }, ...buttons);
+  if (!picked) return;
+  const force = picked === '强制覆盖切换';
+  if (force) {
+    const second = await vscode.window.showWarningMessage(
+      '强制覆盖将丢弃子模块内未提交改动，确定？', { modal: true }, '确定',
+    );
+    if (second !== '确定') return;
+  }
+  // autoInit 前置初始化放在确认后执行（此前在确认前——用户等待两个
+  // 进度阶段才见到确认框；现在确认 → 执行进度内先初始化再检出）
   let preInit: string[] = [];
   if (autoInit && uninitPaths.length) {
     const r = await vscode.window.withProgress(
@@ -630,48 +653,13 @@ export async function runSwitchFlow(
           t.fullPath = `${repoPath.replace(/\\/g, '/')}/${t.path}`;
         }
       });
-      // 重新生成计划（初始化后未初始化行需要重算 fromSha/toSha）
+      // 重新生成计划（初始化后未初始化行需要重算 fromSha/toSha）；
+      // executeSwitch 只用 targets（执行检出+同步），risk 重算无副作用
       const replanned = await planSwitch(repoPath, targetRef);
       if (!replanned.risks.some((rk) => rk.kind === 'missing-ref')) {
         plan.targets = replanned.targets;
       }
     }
-  }
-  // 确认框（父子格式）：父行 + 每个子模块一行（嵌套缩进）+ 风险
-  const pathPad = Math.max(...plan.targets.map((t) => t.path.length), 0);
-  const subLines: string[] = [];
-  for (const t of plan.targets) {
-    subLines.push(await describeSwitchTarget(t, pathPad, 0));
-    // 嵌套子模块行（初始化且工作目录存在时展开）
-    if (t.initialized) {
-      const nested = await collectNestedTargets(t.fullPath, t.path, t.toSha);
-      for (const { t: nt, depth } of nested) {
-        if (!nt.toSha) continue;
-        subLines.push(await describeSwitchTarget(nt, pathPad, depth));
-      }
-    }
-  }
-  const riskLines = plan.risks.map((r) => `⚠ ${r.message}`);
-  const repoName = store.get(repoPath)?.name ?? basename(repoPath);
-  const parentLine = `父  ${repoName.padEnd(Math.max(repoName.length, pathPad) + 2)}${curHeadDisplay(store.get(repoPath))} → ${targetRef}`;
-  const detail = [
-    `将切换 ${repoName} → ${targetRef}`,
-    '',
-    parentLine,
-    ...subLines,
-    '',
-    riskLines.length ? '风险：\n' + riskLines.join('\n') : '风险：无',
-  ].join('\n');
-  const hasForceable = plan.risks.some((r) => r.forceable);
-  const buttons = ['切换', ...(hasForceable ? ['强制覆盖切换'] : [])];
-  const picked = await vscode.window.showWarningMessage('确认切换？', { modal: true, detail }, ...buttons);
-  if (!picked) return;
-  const force = picked === '强制覆盖切换';
-  if (force) {
-    const second = await vscode.window.showWarningMessage(
-      '强制覆盖将丢弃子模块内未提交改动，确定？', { modal: true }, '确定',
-    );
-    if (second !== '确定') return;
   }
   let cancelled = false;
   const r = await vscode.window.withProgress(
@@ -719,6 +707,42 @@ function makeRepoNodeForCommand(store: SnapshotStore, repoPath: string): TreeNod
 }
 
 /**
+ * 确认框文本（父子格式）：父行 + 每个子模块一行（嵌套缩进）+ 风险。
+ * 从 runSwitchFlow 拆出：整个构建过程可能含大量版本解析，由调用方包进度通知。
+ */
+async function buildSwitchDetail(
+  repoPath: string,
+  targetRef: string,
+  plan: SwitchPlan,
+  store: SnapshotStore,
+): Promise<string> {
+  const pathPad = Math.max(...plan.targets.map((t) => t.path.length), 0);
+  const subLines: string[] = [];
+  for (const t of plan.targets) {
+    subLines.push(await describeSwitchTarget(t, pathPad, 0));
+    // 嵌套子模块行（初始化且工作目录存在时展开）
+    if (t.initialized) {
+      const nested = await collectNestedTargets(t.fullPath, t.path, t.toSha);
+      for (const { t: nt, depth } of nested) {
+        if (!nt.toSha) continue;
+        subLines.push(await describeSwitchTarget(nt, pathPad, depth));
+      }
+    }
+  }
+  const riskLines = plan.risks.map((r) => `⚠ ${r.message}`);
+  const repoName = store.get(repoPath)?.name ?? basename(repoPath);
+  const parentLine = `父  ${repoName.padEnd(Math.max(repoName.length, pathPad) + 2)}${curHeadDisplay(store.get(repoPath))} → ${targetRef}`;
+  return [
+    `将切换 ${repoName} → ${targetRef}`,
+    '',
+    parentLine,
+    ...subLines,
+    '',
+    riskLines.length ? '风险：\n' + riskLines.join('\n') : '风险：无',
+  ].join('\n');
+}
+
+/**
  * 批量操作流程：选子模块（多选）→ 选操作 → 选版本 → 确认 → 执行 → 汇总（§8.3 六步）。
  * repoPaths 来自视图多选状态（TreeView 多选时命令参数携带选中仓库节点），
  * 无多选时为全部管理仓库。子模块为多选：同一操作与目标版本施加到全部选中子模块，
@@ -734,7 +758,11 @@ async function showBatchFlow(
     return;
   }
   // 1. 选子模块（多选）：名称↔路径映射取自第一个有效仓库的 .gitmodules
-  const subItems = await listSubmoduleChoices(repoPaths[0]);
+  //（嵌套递归扫描可能较慢，包进度通知——点击后立即有反馈）
+  const subItems = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: '正在读取子模块列表…' },
+    () => listSubmoduleChoices(repoPaths[0]),
+  );
   if (!subItems.length) {
     void vscode.window.showInformationMessage('仓库没有子模块');
     return;
@@ -757,10 +785,14 @@ async function showBatchFlow(
   if (!opPicked) return;
   const op = opPicked.op;
   // 3. 版本选择（version 类）：同一版本施加到全部选中子模块；
-  //    递归逐层选择锚定在第一个选中子模块
+  //    递归逐层选择锚定在第一个选中子模块（确认框按子模块分段展示，
+  //    其余子模块只取第一层目标——见 planBatchMulti 注释）
   let spec: Parameters<typeof planBatchMulti>[3] = {};
   if (isVersionOp(op)) {
-    const cands = await collectVersionCandidates(repoPaths, '');
+    const cands = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: '正在收集版本候选…' },
+      () => collectVersionCandidates(repoPaths, ''),
+    );
     const picked = await pickVersion(cands);
     if (!picked) return;
     if (isRecursiveOp(op)) {
@@ -772,7 +804,10 @@ async function showBatchFlow(
       // 逐层选择循环：以第一个仓库的子模块树为参考
       //（各仓库嵌套结构一致是使用前提；缺失的仓库执行时按计划跳过/标注风险）
       let currentPrefix = anchorPath;
-      let subs = (await scanSubmodules(repoPaths[0])).find((s) => s.path === anchorPath);
+      let subs = (await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: '正在读取嵌套子模块…' },
+        () => scanSubmodules(repoPaths[0]),
+      )).find((s) => s.path === anchorPath);
       let level = 1;
       while (subs && subs.nested.length > 0) {
         let chosen: (typeof subs.nested)[number];
@@ -817,23 +852,35 @@ async function showBatchFlow(
       spec = { target: picked.name, targetKind: picked.kind };
     }
   }
-  // 4. 计划（每子模块一份）+ 聚合确认
+  // 4. 计划（每子模块一份）+ 聚合确认：初始化与计划分析共用一个进度通知
+  //（此前每仓库一个通知 + 计划分析裸奔——N 个通知闪现且选版本后长时间无反馈）
   // autoInitSubmodules 开启时先对每个仓库自动初始化未初始化子模块（Feature 4）
   const autoInit = vscode.workspace.getConfiguration('git-manager').get<boolean>('autoInitSubmodules', true);
-  if (autoInit) {
-    for (const rp of repoPaths) {
-      await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `初始化未初始化子模块…` },
-        () => initSubmodulesRecursive(rp),
-      );
-    }
-  }
-  const plans = await planBatchMulti(repoPaths, subPaths, op, spec);
+  const plans = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: '正在准备批量计划…' },
+    async (progress) => {
+      if (autoInit) {
+        for (let i = 0; i < repoPaths.length; i++) {
+          const rp = repoPaths[i];
+          progress.report({
+            message: `初始化子模块 (${i + 1}/${repoPaths.length}): ${rp.split(/[\\/]/).pop()}`,
+          });
+          await initSubmodulesRecursive(rp);
+        }
+      }
+      progress.report({ message: '正在分析批量计划…' });
+      return planBatchMulti(repoPaths, subPaths, op, spec);
+    },
+  );
   const detailLines = [`仓库: ${repoPaths.length} 个, 子模块: ${subPaths.length} 个`];
   for (const plan of plans) {
     detailLines.push(...plan.repos.map((r) =>
       r.status === 'ok' ? `✓ ${r.repoName}: ${r.submodulePath} ${opKindLabel(op)}` : `⊘ ${r.repoName}: ${r.submodulePath} ${r.skipReason}`,
     ));
+    // 风险项（脏子模块/缺 ref）：执行时将失败或被阻断，确认框必须提前可见
+    for (const risk of plan.repos.flatMap((r) => r.risks)) {
+      detailLines.push(`⚠ ${risk.message}`);
+    }
   }
   const totalExec = plans.reduce((acc, p) => acc + p.execCount, 0);
   const totalSkip = plans.reduce((acc, p) => acc + p.skipCount, 0);
